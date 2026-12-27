@@ -1,0 +1,422 @@
+package server
+
+import (
+	"encoding/json"
+	"log"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/wdjiangdev/liteprobe/internal/proto"
+)
+
+var upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096,
+	CheckOrigin: func(r *http.Request) bool { return true }} // agents are not browsers; auth is by token
+
+type agentConn struct {
+	ws     *websocket.Conn
+	send   chan []byte
+	nodeID string
+	arch   string
+	closed chan struct{}
+}
+
+func (c *agentConn) push(t string, v any) {
+	b, err := proto.Encode(t, v)
+	if err != nil {
+		return
+	}
+	select {
+	case c.send <- b:
+	default: // slow agent: drop
+	}
+}
+
+func (c *agentConn) writer() {
+	ping := time.NewTicker(30 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case b := <-c.send:
+			c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := c.ws.WriteMessage(websocket.TextMessage, b); err != nil {
+				c.ws.Close()
+				return
+			}
+		case <-ping.C:
+			c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := c.ws.WriteMessage(websocket.PingMessage, nil); err != nil {
+				c.ws.Close()
+				return
+			}
+		case <-c.closed:
+			return
+		}
+	}
+}
+
+func clientIP(r *http.Request) string {
+	for _, h := range []string{"CF-Connecting-IP", "X-Real-IP"} {
+		if v := r.Header.Get(h); v != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	if v := r.Header.Get("X-Forwarded-For"); v != "" {
+		return strings.TrimSpace(strings.Split(v, ",")[0])
+	}
+	h, _, _ := net.SplitHostPort(r.RemoteAddr)
+	return h
+}
+
+func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	ws.SetReadLimit(1 << 20)
+	ws.SetReadDeadline(time.Now().Add(15 * time.Second))
+	_, msg, err := ws.ReadMessage()
+	if err != nil {
+		ws.Close()
+		return
+	}
+	var env proto.Envelope
+	var hello proto.Hello
+	if json.Unmarshal(msg, &env) != nil || env.T != proto.TypeHello || json.Unmarshal(env.D, &hello) != nil {
+		ws.Close()
+		return
+	}
+	node, newToken := s.authAgent(hello)
+	if node == nil {
+		b, _ := proto.Encode(proto.TypeError, "invalid token")
+		ws.WriteMessage(websocket.TextMessage, b)
+		ws.Close()
+		return
+	}
+	remote := clientIP(r)
+	c := &agentConn{ws: ws, send: make(chan []byte, 64), nodeID: node.ID, arch: hello.Arch, closed: make(chan struct{})}
+	go c.writer()
+
+	s.store.mu.Lock()
+	n := s.store.node(node.ID)
+	oldIP := n.Info.IPv4 + n.Info.IPv6
+	n.Info = proto2info(hello, n.Info)
+	if n.Info.IPv4 == "" && n.Info.IPv6 == "" {
+		if ip := net.ParseIP(remote); ip != nil {
+			if ip.To4() != nil {
+				n.Info.IPv4 = remote
+			} else {
+				n.Info.IPv6 = remote
+			}
+		}
+	}
+	n.Info.LastSeen = time.Now().Unix()
+	needGeo := s.store.D.Settings.GeoLookup && (n.Info.Country == "" || oldIP != n.Info.IPv4+n.Info.IPv6)
+	geoIP := firstNonEmpty(n.Info.IPv4, n.Info.IPv6, remote)
+	name := n.Name
+	s.store.mu.Unlock()
+	if needGeo {
+		go s.lookupCountry(node.ID, geoIP)
+	}
+
+	s.mu.Lock()
+	rt := s.rt[node.ID]
+	if rt == nil {
+		rt = &nodeRT{recent: map[string]*recentRing{}, lastSeq: map[string]uint64{}}
+		s.rt[node.ID] = rt
+	}
+	if rt.conn != nil { // replace an older connection
+		rt.conn.ws.Close()
+	}
+	rt.conn = c
+	rt.connectedAt = time.Now().Unix()
+	s.mu.Unlock()
+	log.Printf("agent connected: %s (%s) v%s from %s", name, node.ID, hello.Version, remote)
+
+	c.push(proto.TypeWelcome, proto.Welcome{NodeID: node.ID, NodeToken: newToken, Name: name})
+	c.push(proto.TypeConfig, s.agentConfig(node.ID))
+	s.maybeUpdate(c, hello.Version)
+	if newToken != "" {
+		go s.store.Save()
+		s.pushConfigAll() // a new node may be a ping-task target
+	}
+
+	defer func() {
+		close(c.closed)
+		ws.Close()
+		s.mu.Lock()
+		if rt.conn == c {
+			rt.conn = nil
+		}
+		s.mu.Unlock()
+		s.store.mu.Lock()
+		if n := s.store.node(node.ID); n != nil {
+			n.Info.LastSeen = time.Now().Unix()
+		}
+		s.store.mu.Unlock()
+		log.Printf("agent disconnected: %s (%s)", name, node.ID)
+	}()
+
+	ws.SetPongHandler(func(string) error { ws.SetReadDeadline(time.Now().Add(90 * time.Second)); return nil })
+	for {
+		ws.SetReadDeadline(time.Now().Add(90 * time.Second))
+		_, msg, err := ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		var env proto.Envelope
+		if json.Unmarshal(msg, &env) != nil {
+			continue
+		}
+		switch env.T {
+		case proto.TypeReport:
+			var rep proto.Report
+			if json.Unmarshal(env.D, &rep) == nil {
+				s.onReport(node.ID, &rep)
+			}
+		case proto.TypeTaskResult:
+			var res []proto.TaskResult
+			if json.Unmarshal(env.D, &res) == nil {
+				for _, tr := range res {
+					s.onTaskResult(node.ID, tr)
+				}
+			}
+		case proto.TypeTraceRes:
+			var tr proto.TraceResult
+			if json.Unmarshal(env.D, &tr) == nil {
+				s.mu.Lock()
+				if e := s.traces[tr.ID]; e != nil && e.node == node.ID {
+					e.res = tr
+				}
+				s.mu.Unlock()
+			}
+		}
+	}
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func proto2info(h proto.Hello, old NodeInfo) NodeInfo {
+	return NodeInfo{Hostname: h.Hostname, MachineID: h.MachineID, OS: h.OS, Kernel: h.Kernel, Arch: h.Arch,
+		CPUModel: h.CPUModel, CPUCores: h.CPUCores, Virt: h.Virt, IPv4: h.IPv4, IPv6: h.IPv6,
+		Country: old.Country, Version: h.Version, LastSeen: old.LastSeen}
+}
+
+// authAgent resolves a node token, or registers a new node from a group
+// registration token (re-using an existing node with the same machine id).
+func (s *Server) authAgent(h proto.Hello) (*Node, string) {
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	if h.Token == "" {
+		return nil, ""
+	}
+	if n := s.store.nodeByToken(h.Token); n != nil {
+		return n, ""
+	}
+	g := s.store.groupByRegToken(h.Token)
+	if g == nil {
+		return nil, ""
+	}
+	if h.MachineID != "" {
+		for _, n := range s.store.D.Nodes {
+			if n.GroupID == g.ID && n.Info.MachineID == h.MachineID {
+				return n, n.Token
+			}
+		}
+	}
+	name := h.Hostname
+	if name == "" || name == "(none)" || name == "localhost" {
+		name = "node-" + RandHex(2)
+	}
+	n := &Node{ID: NewID(), Name: name, Token: RandHex(16), GroupID: g.ID, ResetDay: 1, Mode: "sum", Currency: "CNY", Sort: len(s.store.D.Nodes)}
+	s.store.D.Nodes = append(s.store.D.Nodes, n)
+	log.Printf("auto-registered node %s (%s) in group %s", name, n.ID, g.Name)
+	return n, n.Token
+}
+
+func (s *Server) onReport(id string, rep *proto.Report) {
+	now := time.Now()
+	ts := now.Unix()
+	s.mu.Lock()
+	rt := s.rt[id]
+	if rt == nil {
+		s.mu.Unlock()
+		return
+	}
+	rt.rep, rt.repAt = rep, ts
+	for _, ns := range rep.Nets {
+		if ns.Seq != rt.lastSeq[ns.Key] {
+			rt.lastSeq[ns.Key] = ns.Seq
+			rr := rt.recent[ns.Key]
+			if rr == nil {
+				rr = &recentRing{}
+				rt.recent[ns.Key] = rr
+			}
+			rr.add(ns.Ms)
+		}
+	}
+	s.mu.Unlock()
+
+	p := "n:" + id + ":"
+	h := s.hist
+	h.Add(p+"cpu", ts, rep.CPU)
+	if rep.MemTotal > 0 {
+		h.Add(p+"mem", ts, float64(rep.MemUsed)*100/float64(rep.MemTotal))
+	}
+	if rep.DiskTotal > 0 {
+		h.Add(p+"disk", ts, float64(rep.DiskUsed)*100/float64(rep.DiskTotal))
+	}
+	h.Add(p+"in", ts, float64(rep.NetInRate))
+	h.Add(p+"out", ts, float64(rep.NetOutRate))
+	h.Add(p+"load", ts, rep.Load1)
+	for _, ns := range rep.Nets {
+		if ns.Avg >= 0 {
+			h.Add(p+"lat_"+ns.Key, ts, ns.Avg)
+		}
+		h.Add(p+"loss_"+ns.Key, ts, ns.Loss)
+	}
+
+	s.store.mu.Lock()
+	if n := s.store.node(id); n != nil {
+		n.Traffic.Update(rep.NetInTotal, rep.NetOutTotal, now.In(s.loc), n.ResetDay)
+		n.Info.LastSeen = ts
+	}
+	s.store.mu.Unlock()
+}
+
+func (s *Server) onTaskResult(nodeID string, tr proto.TaskResult) {
+	if tr.At == 0 {
+		tr.At = time.Now().Unix()
+	}
+	switch tr.Kind {
+	case "svc":
+		s.recordSvc(tr.ID, nodeID, tr)
+	case "ping":
+		s.mu.Lock()
+		m := s.pingRes[tr.ID]
+		if m == nil {
+			m = map[string]*taskRes{}
+			s.pingRes[tr.ID] = m
+		}
+		m[nodeID] = &taskRes{TaskResult: tr}
+		s.mu.Unlock()
+		k := "p:" + tr.ID + ":" + nodeID + ":"
+		if tr.OK {
+			s.hist.Add(k+"ms", tr.At, tr.Ms)
+		}
+		s.hist.Add(k+"loss", tr.At, tr.Loss)
+	}
+}
+
+func (s *Server) recordSvc(svcID, runner string, tr proto.TaskResult) {
+	s.mu.Lock()
+	m := s.svcRes[svcID]
+	if m == nil {
+		m = map[string]*taskRes{}
+		s.svcRes[svcID] = m
+	}
+	prev := m[runner]
+	r := &taskRes{TaskResult: tr}
+	if !tr.OK {
+		r.Fails = 1
+		if prev != nil {
+			r.Fails = prev.Fails + 1
+		}
+	}
+	if r.CertExpiry == 0 && prev != nil {
+		r.CertExpiry = prev.CertExpiry
+	}
+	m[runner] = r
+	s.mu.Unlock()
+	k := "s:" + svcID + ":" + runner + ":"
+	up := 0.0
+	if tr.OK {
+		up = 100
+		s.hist.Add(k+"ms", tr.At, tr.Ms)
+	}
+	s.hist.Add(k+"up", tr.At, up)
+}
+
+// agentConfig builds the desired config for one node.
+func (s *Server) agentConfig(id string) proto.AgentConfig {
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	cfg := proto.AgentConfig{ReportInterval: s.store.D.Settings.ReportInterval}
+	n := s.store.node(id)
+	if n == nil {
+		return cfg
+	}
+	for _, t := range s.store.netsFor(n) {
+		cfg.Nets = append(cfg.Nets, t.proto())
+	}
+	for _, sv := range s.store.D.Services {
+		if contains(sv.Runners, id) {
+			cfg.Services = append(cfg.Services, proto.ServiceCheck{ID: sv.ID, Type: sv.Type, Target: sv.Target,
+				Interval: sv.Interval, Timeout: sv.Timeout, Keyword: sv.Keyword, Insecure: sv.Insecure})
+		}
+	}
+	for _, pt := range s.store.D.PingTasks {
+		if !contains(pt.Sources, id) {
+			continue
+		}
+		host := pt.Host
+		if pt.TargetNode != "" {
+			tn := s.store.node(pt.TargetNode)
+			if tn == nil || pt.TargetNode == id {
+				continue
+			}
+			host = firstNonEmpty(tn.Info.IPv4, tn.Info.IPv6)
+		}
+		if host == "" {
+			continue
+		}
+		cfg.PingTasks = append(cfg.PingTasks, proto.PingTask{ID: pt.ID, Target: proto.Target{Key: pt.ID, Name: pt.Name,
+			Host: host, Port: pt.Port, Method: pt.Method, Interval: pt.Interval}})
+	}
+	return cfg
+}
+
+func contains(l []string, v string) bool {
+	for _, x := range l {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// pushConfigAll sends fresh config to every connected agent (live apply).
+func (s *Server) pushConfigAll() {
+	s.mu.Lock()
+	var conns []*agentConn
+	for _, r := range s.rt {
+		if r.conn != nil {
+			conns = append(conns, r.conn)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		c.push(proto.TypeConfig, s.agentConfig(c.nodeID))
+	}
+}
+
+func (s *Server) conn(id string) *agentConn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.rt[id]; r != nil {
+		return r.conn
+	}
+	return nil
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }

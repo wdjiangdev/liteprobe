@@ -1,0 +1,455 @@
+// Package agent implements the LiteProbe agent: metrics, latency probes,
+// service checks, traceroute and self-update over one WebSocket.
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/wdjiangdev/liteprobe/internal/probe"
+	"github.com/wdjiangdev/liteprobe/internal/proto"
+)
+
+type Options struct {
+	Server     string // https://probe.example.com
+	Token      string
+	ConfigPath string // where a registered node token is persisted
+	Proc       string // procfs root (e.g. /host/proc in Docker)
+	Root       string // fs root for disk stats
+	Version    string
+	NoUpdate   bool
+	Insecure   bool // skip TLS verification (self-signed servers)
+}
+
+type savedConfig struct {
+	Server string `json:"server"`
+	Token  string `json:"token"`
+}
+
+type Agent struct {
+	opt  Options
+	col  *Collector
+	conn *websocket.Conn
+	wmu  sync.Mutex
+
+	mu       sync.Mutex
+	interval int
+	runners  map[string]*runner
+	results  []proto.TaskResult
+	ipv4, ipv6 string
+}
+
+type runner struct {
+	spec   string
+	cancel context.CancelFunc
+	win    *probe.Window
+	key    string
+	isNet  bool
+}
+
+func New(opt Options) *Agent {
+	if opt.ConfigPath != "" {
+		if b, err := os.ReadFile(opt.ConfigPath); err == nil {
+			var sc savedConfig
+			if json.Unmarshal(b, &sc) == nil && sc.Token != "" && (opt.Server == "" || sc.Server == opt.Server) {
+				opt.Token = sc.Token // registered node token supersedes the group token
+				if opt.Server == "" {
+					opt.Server = sc.Server
+				}
+			}
+		}
+	}
+	return &Agent{opt: opt, col: NewCollector(opt.Proc, opt.Root), interval: 2, runners: map[string]*runner{}}
+}
+
+// Run connects forever with exponential backoff.
+func (a *Agent) Run(ctx context.Context) error {
+	if a.opt.Server == "" || a.opt.Token == "" {
+		return errors.New("--server 和 --token 必填")
+	}
+	go a.ipLoop(ctx)
+	backoff := time.Second
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := a.session(ctx)
+		if ctx.Err() != nil {
+			break
+		}
+		if time.Since(start) > time.Minute {
+			backoff = time.Second
+		}
+		log.Printf("disconnected: %v; retry in %s", err, backoff)
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+		}
+		if backoff < time.Minute {
+			backoff *= 2
+		}
+	}
+	a.stopAll()
+	return nil
+}
+
+func wsURL(server string) (string, error) {
+	u, err := url.Parse(strings.TrimRight(server, "/"))
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "https", "wss":
+		u.Scheme = "wss"
+	default:
+		u.Scheme = "ws"
+	}
+	u.Path += "/ws/agent"
+	return u.String(), nil
+}
+
+func (a *Agent) send(t string, v any) error {
+	b, err := proto.Encode(t, v)
+	if err != nil {
+		return err
+	}
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
+	if a.conn == nil {
+		return errors.New("not connected")
+	}
+	a.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return a.conn.WriteMessage(websocket.TextMessage, b)
+}
+
+func (a *Agent) session(ctx context.Context) error {
+	u, err := wsURL(a.opt.Server)
+	if err != nil {
+		return err
+	}
+	d := *websocket.DefaultDialer
+	d.HandshakeTimeout = 15 * time.Second
+	if a.opt.Insecure {
+		d.TLSClientConfig = insecureTLS()
+	}
+	conn, _, err := d.DialContext(ctx, u, http.Header{"User-Agent": {"LiteProbe-Agent/" + a.opt.Version}})
+	if err != nil {
+		return err
+	}
+	conn.SetReadLimit(1 << 20)
+	a.wmu.Lock()
+	a.conn = conn
+	a.wmu.Unlock()
+	defer func() {
+		a.wmu.Lock()
+		a.conn = nil
+		a.wmu.Unlock()
+		conn.Close()
+	}()
+
+	h := proto.Hello{Token: a.opt.Token, Version: a.opt.Version}
+	a.col.HostInfo(&h)
+	a.mu.Lock()
+	h.IPv4, h.IPv6 = a.ipv4, a.ipv6
+	a.mu.Unlock()
+	if err := a.send(proto.TypeHello, h); err != nil {
+		return err
+	}
+
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { <-sctx.Done(); conn.Close() }()
+	go a.reportLoop(sctx)
+
+	for {
+		conn.SetReadDeadline(time.Now().Add(120 * time.Second))
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		var env proto.Envelope
+		if json.Unmarshal(msg, &env) != nil {
+			continue
+		}
+		switch env.T {
+		case proto.TypeError:
+			var s string
+			json.Unmarshal(env.D, &s)
+			return fmt.Errorf("server: %s", s)
+		case proto.TypeWelcome:
+			var w proto.Welcome
+			json.Unmarshal(env.D, &w)
+			log.Printf("connected as node %q (%s)", w.Name, w.NodeID)
+			if w.NodeToken != "" && w.NodeToken != a.opt.Token {
+				a.opt.Token = w.NodeToken
+				a.persistToken()
+			}
+		case proto.TypeConfig:
+			var c proto.AgentConfig
+			if json.Unmarshal(env.D, &c) == nil {
+				a.apply(c)
+			}
+		case proto.TypeTrace:
+			var tr proto.TraceRequest
+			if json.Unmarshal(env.D, &tr) == nil {
+				go a.trace(tr)
+			}
+		case proto.TypeUpdate:
+			var up proto.UpdateInfo
+			if json.Unmarshal(env.D, &up) == nil && !a.opt.NoUpdate {
+				go a.selfUpdate(up)
+			}
+		}
+	}
+}
+
+func (a *Agent) persistToken() {
+	if a.opt.ConfigPath == "" {
+		return
+	}
+	b, _ := json.Marshal(savedConfig{Server: a.opt.Server, Token: a.opt.Token})
+	if err := os.WriteFile(a.opt.ConfigPath, b, 0600); err != nil {
+		log.Printf("save token: %v", err)
+	}
+}
+
+func (a *Agent) reportLoop(ctx context.Context) {
+	a.col.Collect() // prime counters
+	for {
+		a.mu.Lock()
+		iv := a.interval
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Duration(iv) * time.Second):
+		}
+		rep := a.col.Collect()
+		a.mu.Lock()
+		for _, r := range a.runners {
+			if r.isNet {
+				last, avg, loss, seq := r.win.Stats()
+				rep.Nets = append(rep.Nets, proto.NetStat{Key: r.key, Ms: round(last), Avg: round(avg), Loss: round(loss), Seq: seq})
+			}
+		}
+		res := a.results
+		a.results = nil
+		a.mu.Unlock()
+		if err := a.send(proto.TypeReport, rep); err != nil {
+			return
+		}
+		if len(res) > 0 {
+			a.send(proto.TypeTaskResult, res)
+		}
+	}
+}
+
+func round(v float64) float64 { return float64(int64(v*10)) / 10 }
+
+// apply reconciles probe runners with a new config (live, no restart).
+func (a *Agent) apply(c proto.AgentConfig) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if c.ReportInterval >= 1 {
+		a.interval = c.ReportInterval
+	}
+	want := map[string]func(ctx context.Context, r *runner){}
+	specs := map[string]string{}
+	isNet := map[string]bool{}
+	for _, t := range c.Nets {
+		t := t
+		k := "net:" + t.Key
+		specs[k] = fmt.Sprintf("%s|%d|%s|%d", t.Host, t.Port, t.Method, t.Interval)
+		isNet[k] = true
+		want[k] = func(ctx context.Context, r *runner) { a.pingLoop(ctx, r, t, nil) }
+	}
+	for _, p := range c.PingTasks {
+		p := p
+		k := "ping:" + p.ID
+		specs[k] = fmt.Sprintf("%s|%d|%s|%d", p.Target.Host, p.Target.Port, p.Target.Method, p.Target.Interval)
+		want[k] = func(ctx context.Context, r *runner) { a.pingLoop(ctx, r, p.Target, &p.ID) }
+	}
+	for _, s := range c.Services {
+		s := s
+		k := "svc:" + s.ID
+		specs[k] = fmt.Sprintf("%s|%s|%d|%d|%s|%v", s.Type, s.Target, s.Interval, s.Timeout, s.Keyword, s.Insecure)
+		want[k] = func(ctx context.Context, r *runner) { a.svcLoop(ctx, s) }
+	}
+	for k, r := range a.runners {
+		if specs[k] != r.spec {
+			r.cancel()
+			delete(a.runners, k)
+		}
+	}
+	for k, fn := range want {
+		if _, ok := a.runners[k]; ok {
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		r := &runner{spec: specs[k], cancel: cancel, win: probe.NewWindow(100), key: strings.TrimPrefix(k, "net:"), isNet: isNet[k]}
+		a.runners[k] = r
+		go fn(ctx, r)
+	}
+	log.Printf("config applied: %d nets, %d ping tasks, %d services, report every %ds", len(c.Nets), len(c.PingTasks), len(c.Services), a.interval)
+}
+
+func (a *Agent) stopAll() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k, r := range a.runners {
+		r.cancel()
+		delete(a.runners, k)
+	}
+}
+
+func (a *Agent) pingLoop(ctx context.Context, r *runner, t proto.Target, taskID *string) {
+	iv := time.Duration(t.Interval) * time.Second
+	if iv < time.Second {
+		iv = 3 * time.Second
+	}
+	timeout := iv
+	if timeout > 3*time.Second {
+		timeout = 3 * time.Second
+	}
+	tk := time.NewTicker(iv)
+	defer tk.Stop()
+	for {
+		d, err := probe.Ping(t.Method, t.Host, t.Port, timeout)
+		ms := -1.0
+		if err == nil {
+			ms = float64(d.Microseconds()) / 1000
+		}
+		r.win.Add(ms)
+		if taskID != nil {
+			_, avg, loss, _ := r.win.Stats()
+			a.mu.Lock()
+			a.results = append(a.results, proto.TaskResult{Kind: "ping", ID: *taskID, OK: err == nil, Ms: round(ms), Loss: round(loss), At: time.Now().Unix()})
+			_ = avg
+			a.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+		}
+	}
+}
+
+func (a *Agent) svcLoop(ctx context.Context, s proto.ServiceCheck) {
+	iv := time.Duration(s.Interval) * time.Second
+	if iv < 10*time.Second {
+		iv = time.Minute
+	}
+	tk := time.NewTicker(iv)
+	defer tk.Stop()
+	for {
+		res := probe.Check(s.Type, s.Target, s.Keyword, time.Duration(s.Timeout)*time.Second, s.Insecure)
+		a.mu.Lock()
+		a.results = append(a.results, proto.TaskResult{Kind: "svc", ID: s.ID, OK: res.OK, Ms: res.Ms, Code: res.Code, Err: res.Err, CertExpiry: res.CertExpiry, At: time.Now().Unix()})
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+		}
+	}
+}
+
+// ipLoop detects public IPv4/IPv6 (availability + flag lookup on the server).
+func (a *Agent) ipLoop(ctx context.Context) {
+	for {
+		v4 := publicIP("tcp4", "https://api.ipify.org")
+		if v4 == "" {
+			v4 = publicIP("tcp4", "https://ipv4.icanhazip.com")
+		}
+		v6 := publicIP("tcp6", "https://api6.ipify.org")
+		if v6 == "" {
+			v6 = publicIP("tcp6", "https://ipv6.icanhazip.com")
+		}
+		a.mu.Lock()
+		a.ipv4, a.ipv6 = v4, v6
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Minute):
+		}
+	}
+}
+
+func publicIP(network, u string) string {
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+	}}
+	cl := &http.Client{Transport: tr, Timeout: 8 * time.Second}
+	resp, err := cl.Get(u)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+	ip := net.ParseIP(strings.TrimSpace(string(b)))
+	if ip == nil {
+		return ""
+	}
+	return ip.String()
+}
+
+// selfUpdate downloads the new binary from the server, verifies its
+// SHA-256, atomically replaces the running executable and exits so that
+// systemd / Docker restarts it.
+func (a *Agent) selfUpdate(up proto.UpdateInfo) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	u := strings.TrimRight(a.opt.Server, "/") + up.URL
+	log.Printf("self-update to %s from %s", up.Version, u)
+	cl := &http.Client{Timeout: 5 * time.Minute}
+	if a.opt.Insecure {
+		cl.Transport = &http.Transport{TLSClientConfig: insecureTLS()}
+	}
+	resp, err := cl.Get(u)
+	if err != nil {
+		log.Printf("update: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		log.Printf("update: HTTP %d", resp.StatusCode)
+		return
+	}
+	tmp := exe + ".new"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		log.Printf("update: %v", err)
+		return
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 100<<20))
+	f.Close()
+	if err != nil || hex.EncodeToString(h.Sum(nil)) != up.SHA256 {
+		os.Remove(tmp)
+		log.Printf("update: checksum mismatch or download error (%v)", err)
+		return
+	}
+	if err := os.Rename(tmp, exe); err != nil {
+		os.Remove(tmp)
+		log.Printf("update: %v", err)
+		return
+	}
+	log.Printf("updated to %s, restarting", up.Version)
+	os.Exit(0)
+}

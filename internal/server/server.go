@@ -1,0 +1,288 @@
+// Package server implements the LiteProbe dashboard: HTTP UI/API, agent
+// WebSocket hub, history, alerts, traffic accounting and service checks.
+package server
+
+import (
+	"context"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/wdjiangdev/liteprobe/internal/history"
+	"github.com/wdjiangdev/liteprobe/internal/proto"
+)
+
+type Options struct {
+	Listen  string
+	DataDir string
+	DistDir string // directory holding agent binaries liteprobe-linux-{arch}
+	Version string
+	Web     fs.FS  // embedded web assets
+	Install []byte // install.sh
+}
+
+type recentRing struct {
+	vals []float64
+	pos  int
+	n    int
+}
+
+func (r *recentRing) add(v float64) {
+	if r.vals == nil {
+		r.vals = make([]float64, 60)
+	}
+	r.vals[r.pos] = v
+	r.pos = (r.pos + 1) % len(r.vals)
+	if r.n < len(r.vals) {
+		r.n++
+	}
+}
+
+func (r *recentRing) list() []float64 {
+	out := make([]float64, 0, r.n)
+	for i := 0; i < r.n; i++ {
+		out = append(out, r.vals[(r.pos-r.n+i+len(r.vals))%len(r.vals)])
+	}
+	return out
+}
+
+type nodeRT struct {
+	conn        *agentConn
+	connectedAt int64
+	rep         *proto.Report
+	repAt       int64
+	recent      map[string]*recentRing
+	lastSeq     map[string]uint64
+}
+
+type taskRes struct {
+	proto.TaskResult
+	Fails int `json:"fails"`
+}
+
+type traceEntry struct {
+	res  proto.TraceResult
+	node string
+	at   time.Time
+}
+
+type Server struct {
+	opt   Options
+	store *Store
+	hist  *history.Store
+	alert *Alerter
+	loc   *time.Location
+
+	mu     sync.Mutex
+	rt     map[string]*nodeRT
+	svcRes map[string]map[string]*taskRes // service id -> runner -> last
+	pingRes map[string]map[string]*taskRes // task id -> source node -> last
+	traces map[string]*traceEntry
+	svcNext map[string]time.Time
+
+	loginMu    sync.Mutex
+	loginFails map[string][]time.Time
+}
+
+func New(opt Options) (*Server, error) {
+	if err := os.MkdirAll(opt.DataDir, 0700); err != nil {
+		return nil, err
+	}
+	st, err := LoadStore(filepath.Join(opt.DataDir, "data.json"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, store: st, hist: history.NewStore(), alert: NewAlerter(),
+		rt: map[string]*nodeRT{}, svcRes: map[string]map[string]*taskRes{}, pingRes: map[string]map[string]*taskRes{},
+		traces: map[string]*traceEntry{}, svcNext: map[string]time.Time{}, loginFails: map[string][]time.Time{}}
+	if err := s.hist.Load(s.histPath()); err != nil && !os.IsNotExist(err) {
+		log.Printf("history load: %v (starting empty)", err)
+	}
+	s.setLoc()
+	return s, nil
+}
+
+func (s *Server) Store() *Store { return s.store }
+
+func (s *Server) histPath() string { return filepath.Join(s.opt.DataDir, "history.gob") }
+
+func (s *Server) setLoc() {
+	s.store.mu.RLock()
+	tz := s.store.D.Settings.Timezone
+	s.store.mu.RUnlock()
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		loc = time.FixedZone("CST", 8*3600)
+	}
+	s.loc = loc
+}
+
+func (s *Server) Run(ctx context.Context) error {
+	if err := s.store.Save(); err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: s.opt.Listen, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
+	go s.loop(ctx)
+	go func() {
+		<-ctx.Done()
+		sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		srv.Shutdown(sc)
+	}()
+	log.Printf("LiteProbe server %s listening on %s", s.opt.Version, s.opt.Listen)
+	err := srv.ListenAndServe()
+	s.store.Save()
+	s.hist.Save(s.histPath())
+	if err == http.ErrServerClosed {
+		return nil
+	}
+	return err
+}
+
+// loop drives periodic work: history flush, alerts, service checks, persistence.
+func (s *Server) loop(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var n int
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			n++
+			s.runServerChecks(now)
+			if n%10 == 0 {
+				s.hist.Tick(now.Unix())
+				s.evalAlerts(now)
+				s.gcTraces(now)
+			}
+			if n%60 == 0 {
+				if err := s.store.Save(); err != nil {
+					log.Printf("save: %v", err)
+				}
+			}
+			if n%300 == 0 {
+				if err := s.hist.Save(s.histPath()); err != nil {
+					log.Printf("history save: %v", err)
+				}
+			}
+		}
+	}
+}
+
+func (s *Server) gcTraces(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, t := range s.traces {
+		if now.Sub(t.at) > 30*time.Minute {
+			delete(s.traces, id)
+		}
+	}
+}
+
+// nodeOnline reports whether the node has a live connection.
+func (s *Server) nodeOnline(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.rt[id]
+	return r != nil && r.conn != nil
+}
+
+func (s *Server) daysLeft(expire string, now time.Time) int {
+	if expire == "" {
+		return -9999
+	}
+	t, err := time.ParseInLocation("2006-01-02", expire, s.loc)
+	if err != nil {
+		return -9999
+	}
+	today := time.Date(now.In(s.loc).Year(), now.In(s.loc).Month(), now.In(s.loc).Day(), 0, 0, 0, 0, s.loc)
+	return int(t.Sub(today).Hours() / 24)
+}
+
+func (s *Server) evalAlerts(now time.Time) {
+	s.store.mu.RLock()
+	as := s.store.D.Settings.Alert
+	var inputs []RuleInput
+	for _, n := range s.store.D.Nodes {
+		in := RuleInput{ID: n.ID, Name: n.Name, Muted: n.Mute, EverSeen: n.Info.LastSeen > 0,
+			DaysLeft: s.daysLeft(n.Expire, now), TrafficUsed: n.Traffic.Used(n.Mode), TrafficQuota: uint64(n.QuotaGB * (1 << 30))}
+		s.mu.Lock()
+		r := s.rt[n.ID]
+		if r != nil && r.conn != nil && r.rep != nil {
+			in.Online = true
+			p := r.rep
+			in.CPU = p.CPU
+			if p.MemTotal > 0 {
+				in.Mem = float64(p.MemUsed) * 100 / float64(p.MemTotal)
+			}
+			if p.DiskTotal > 0 {
+				in.Disk = float64(p.DiskUsed) * 100 / float64(p.DiskTotal)
+			}
+			names := map[string]string{}
+			for _, t := range s.store.netsFor(n) {
+				names[t.Key] = t.Name
+			}
+			for _, ns := range p.Nets {
+				avg := ns.Avg
+				if avg < 0 {
+					avg = 0
+				}
+				in.Nets = append(in.Nets, NetRule{Key: ns.Key, Name: names[ns.Key], Avg: avg, Loss: ns.Loss})
+			}
+		} else if n.Info.LastSeen > 0 {
+			in.OfflineFor = now.Sub(time.Unix(n.Info.LastSeen, 0))
+		}
+		s.mu.Unlock()
+		inputs = append(inputs, in)
+	}
+	var checks []Check
+	for _, in := range inputs {
+		checks = append(checks, NodeChecks(as, in)...)
+	}
+	checks = append(checks, s.serviceChecks(as, now)...)
+	s.store.mu.RUnlock()
+	if !as.Enabled {
+		// still run the state machine so enabling later doesn't flood; drop events
+		s.alert.Evaluate(checks, time.Duration(as.CooldownMin)*time.Minute, now)
+		return
+	}
+	for _, e := range s.alert.Evaluate(checks, time.Duration(as.CooldownMin)*time.Minute, now) {
+		go s.notify(as, e)
+	}
+}
+
+// serviceChecks builds down / SSL checks. Caller holds store read lock.
+func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
+	var cs []Check
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sv := range s.store.D.Services {
+		res := s.svcRes[sv.ID]
+		var cert int64
+		for _, r := range res {
+			if r.CertExpiry > 0 && (cert == 0 || r.CertExpiry < cert) {
+				cert = r.CertExpiry
+			}
+		}
+		if as.SSLDays > 0 && cert > 0 {
+			days := int(time.Until(time.Unix(cert, 0)).Hours() / 24)
+			cs = append(cs, Check{Key: "s:" + sv.ID + ":ssl", Kind: "ssl", Cond: days <= as.SSLDays, Cooldown: 24 * time.Hour,
+				FireMsg: "服务 " + sv.Name + " 的 SSL 证书 " + itoa(days) + " 天后过期", OkMsg: "服务 " + sv.Name + " 的 SSL 证书已更新"})
+		}
+		for runner, r := range res {
+			rname := runner
+			if n := s.store.node(runner); n != nil {
+				rname = n.Name
+			}
+			key := "s:" + sv.ID + ":" + runner
+			cs = append(cs, Check{Key: key + ":down", Kind: "service", Cond: r.Fails >= 2,
+				FireMsg: "服务 " + sv.Name + " 故障（" + rname + "）：" + r.Err, OkMsg: "服务 " + sv.Name + " 恢复（" + rname + "）"})
+		}
+	}
+	return cs
+}
