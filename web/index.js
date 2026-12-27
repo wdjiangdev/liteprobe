@@ -56,23 +56,28 @@ function card(n) {
 }
 
 function netTd(x, on) {
-  if (!on) return '<td class="muted">-</td>';
+  if (!on) return '<td class="c-net muted">-</td>';
   const ms = x.ms >= 0 ? x.ms : x.avg;
-  return `<td class="num"><span class="${latLvl(ms)}">${ms < 0 ? '超时' : ms.toFixed(0) + 'ms'}</span> <span class="${lossLvl(x.loss)}">${x.loss.toFixed(0)}%</span><div style="width:70px">${spark(x.spark, 70, 14)}</div></td>`;
+  return `<td class="c-net num"><span class="${latLvl(ms)}">${ms < 0 ? '超时' : ms.toFixed(0) + 'ms'}</span><br class="m-br"> <span class="${lossLvl(x.loss)} loss">${x.loss.toFixed(0)}%</span><div class="c-spark">${spark(x.spark, 64, 14)}</div></td>`;
+}
+
+function miniBar(p, on) {
+  if (!on) return '<td class="muted">-</td>';
+  return `<td class="num"><div class="mbar"><i class="${barCls(p)}" style="width:${Math.min(p, 100).toFixed(0)}%"></i><span>${p.toFixed(0)}%</span></div></td>`;
 }
 
 function table(nodes) {
-  const netNames = (nodes[0] && nodes[0].nets || []).map(x => `<th>${esc(x.name)}</th>`).join('');
-  return `<div class="tablewrap"><table><thead><tr><th></th><th>节点</th><th>系统</th><th>在线</th><th>负载</th><th>CPU</th><th>内存</th><th>硬盘</th><th>网速 ↓|↑</th><th>本月流量</th>${netNames}<th>到期</th></tr></thead><tbody>
+  const netNames = (nodes[0] && nodes[0].nets || []).map(x => `<th class="c-net">${esc(x.name)}</th>`).join('');
+  return `<div class="tablewrap"><table class="ntable"><thead><tr><th class="c-name">节点</th><th class="c-os">系统</th><th class="c-up">在线</th><th class="c-load">负载</th><th>CPU</th><th>内存</th><th>硬盘</th><th class="c-speed">网速 ↓|↑</th><th class="c-traffic">本月流量</th>${netNames}<th class="c-exp">到期</th></tr></thead><tbody>
   ${nodes.map(n => {
     const r = n.report || {}, on = n.online;
-    return `<tr class="${on ? '' : 'muted'}"><td><span class="dot ${on ? 'on' : ''}"></span></td>
-    <td>${flag(n.country)} <a href="/node?id=${encodeURIComponent(n.id)}">${esc(n.name)}</a></td>
-    <td>${esc(n.os || '-')}</td><td>${on ? fmtUptime(r.uptime) : fmtAgo(n.last_seen)}</td>
-    <td class="num">${on ? r.load1 : '-'}</td><td class="num">${on ? r.cpu.toFixed(0) + '%' : '-'}</td>
-    <td class="num">${on ? pct(r.mem_used, r.mem_total).toFixed(0) + '%' : '-'}</td><td class="num">${on ? pct(r.disk_used, r.disk_total).toFixed(0) + '%' : '-'}</td>
-    <td class="num">${on ? fmtSpeed(r.net_in_rate) + ' | ' + fmtSpeed(r.net_out_rate) : '-'}</td><td class="num">${trafficText(n)}</td>
-    ${(n.nets || []).map(x => netTd(x, on)).join('')}<td>${expireTag(n)}</td></tr>`;
+    return `<tr class="${on ? '' : 'muted'}">
+    <td class="c-name"><span class="dot ${on ? 'on' : ''}"></span>${flag(n.country)} <a href="/node?id=${encodeURIComponent(n.id)}">${esc(n.name)}</a></td>
+    <td class="c-os">${esc(n.os || '-')}</td><td class="c-up">${on ? fmtUptime(r.uptime) : fmtAgo(n.last_seen)}</td>
+    <td class="c-load num">${on ? r.load1 : '-'}</td>
+    ${miniBar(on ? r.cpu : 0, on)}${miniBar(on ? pct(r.mem_used, r.mem_total) : 0, on)}${miniBar(on ? pct(r.disk_used, r.disk_total) : 0, on)}
+    <td class="c-speed num">${on ? fmtSpeed(r.net_in_rate) + '<br class="m-br"><span class="sep"> | </span>' + fmtSpeed(r.net_out_rate) : '-'}</td><td class="c-traffic num">${trafficText(n)}</td>
+    ${(n.nets || []).map(x => netTd(x, on)).join('')}<td class="c-exp">${expireTag(n)}</td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 
@@ -89,8 +94,16 @@ function render() {
     `<span class="spacer"></span><span class="summary">在线 ${online} / ${state.nodes.length}</span>`;
   $$('#tabs .tab').forEach(t => t.onclick = () => { group = t.dataset.g; localStorage.setItem('lp-group', group); render(); });
   const nodes = state.nodes.filter(n => group === 'all' || n.group === group);
-  $('#nodes').innerHTML = !nodes.length ? '<div class="card muted">暂无节点。登录后台添加节点后，在服务器上运行一键安装命令即可。</div>'
+  const html = !nodes.length ? '<div class="card muted">暂无节点。登录后台添加节点后，在服务器上运行一键安装命令即可。</div>'
     : view === 'table' ? table(nodes) : `<div class="grid">${nodes.map(card).join('')}</div>`;
+  // 只在内容变化时重绘，并保留横向/纵向滚动位置，避免每 2 秒跳回最左侧
+  const box = $('#nodes');
+  if (box._html !== html) {
+    const w = box.querySelector('.tablewrap'), sl = w ? w.scrollLeft : 0, sy = window.scrollY;
+    box.innerHTML = html; box._html = html;
+    const w2 = box.querySelector('.tablewrap'); if (w2) w2.scrollLeft = sl;
+    if (window.scrollY !== sy) window.scrollTo(0, sy);
+  }
   const svcs = state.services || [];
   $('#svcSection').hidden = !svcs.length;
   $('#svcBody').innerHTML = svcs.map(s => {
