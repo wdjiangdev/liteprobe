@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -125,16 +126,30 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.store.Save(); err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: s.opt.Listen, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
+	h := s.routes()
+	var srvs []*http.Server
+	for _, addr := range strings.Split(s.opt.Listen, ",") {
+		if addr = strings.TrimSpace(addr); addr != "" {
+			srvs = append(srvs, &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second})
+		}
+	}
 	go s.loop(ctx)
-	go func() {
-		<-ctx.Done()
-		sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
+	errc := make(chan error, len(srvs))
+	for _, srv := range srvs {
+		srv := srv
+		log.Printf("LiteProbe server %s listening on %s", s.opt.Version, srv.Addr)
+		go func() { errc <- srv.ListenAndServe() }()
+	}
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-errc:
+	}
+	sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, srv := range srvs {
 		srv.Shutdown(sc)
-	}()
-	log.Printf("LiteProbe server %s listening on %s", s.opt.Version, s.opt.Listen)
-	err := srv.ListenAndServe()
+	}
 	s.store.Save()
 	s.hist.Save(s.histPath())
 	if err == http.ErrServerClosed {

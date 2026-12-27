@@ -85,7 +85,7 @@ install_server() {
   cat >/etc/systemd/system/liteprobe.service <<EOF
 [Unit]
 Description=LiteProbe server
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]

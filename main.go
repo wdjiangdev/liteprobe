@@ -50,7 +50,7 @@ func main() {
 	switch os.Args[1] {
 	case "server":
 		fs := flag.NewFlagSet("server", flag.ExitOnError)
-		listen := fs.String("listen", env("LP_LISTEN", "127.0.0.1:8090"), "listen address")
+		listen := fs.String("listen", env("LP_LISTEN", "127.0.0.1:8090"), "listen address(es), comma separated")
 		data := fs.String("data", env("LP_DATA", "./data"), "data directory")
 		dist := fs.String("dist", env("LP_DIST", ""), "directory with agent binaries (liteprobe-linux-amd64/arm64); default <data>/../dist")
 		pass := fs.String("password", os.Getenv("LP_ADMIN_PASSWORD"), "set admin password (first run / reset)")
