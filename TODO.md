@@ -16,10 +16,10 @@
 - [x] 安装脚本 install.sh：server / agent / uninstall，systemd；Agent 可从服务端自身下载二进制
 - [x] 单元测试 + 本地端到端（1 服务端 + 2 Agent、改目标后生效）
 - [x] README（中文）、CHANGELOG、MIT 许可与致谢
-- [ ] GitHub Release v0.1.0（附二进制）
+- [x] GitHub Release v0.1.0（附二进制，CI 自动构建 + ghcr.io 镜像）
 
 ## 二期
-- [ ] 1. 告警：Telegram + Webhook；离线/上线、CPU/内存/硬盘超阈值 N 分钟、三网丢包/延迟超阈值、月流量将满、续费将到期、服务监控故障、SSL 将过期；单节点静音、冷却去重、测试发送
+- [x] 1. 告警：Telegram + Webhook；离线/上线、CPU/内存/硬盘超阈值 N 分钟、三网丢包/延迟超阈值、月流量将满、续费将到期、服务监控故障、SSL 将过期；单节点静音、冷却去重、测试发送
   - [x] 规则引擎 + 单元测试、Telegram/Webhook 发送、后台配置与测试按钮
   - [x] Webhook 实测（测试通知、离线、CPU、线路告警均送达）
   - [ ] Telegram 实测（需用户提供 Bot Token / Chat ID）
