@@ -1,1 +1,32 @@
-<!doctype html><title>x</title>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#3b82f6">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+<title>LiteProbe 探针</title>
+</head>
+<body>
+<header>
+  <h1 id="title"><a href="/">LiteProbe 探针</a></h1>
+  <button class="btn" id="viewBtn" title="切换视图">▦</button>
+  <button class="btn" id="themeBtn" title="主题">🌓</button>
+  <a class="btn" href="/admin" id="adminLink">后台</a>
+</header>
+<main>
+  <div class="tabs" id="tabs"></div>
+  <div id="nodes"></div>
+  <div class="section" id="svcSection" hidden>
+    <h2>服务监控</h2>
+    <div class="tablewrap"><table><thead><tr><th>服务</th><th>状态</th><th>延迟</th><th>证书</th><th>检测点</th></tr></thead><tbody id="svcBody"></tbody></table></div>
+  </div>
+</main>
+<div class="footer">Powered by <a href="https://github.com/wdjiangdev/liteprobe" target="_blank" rel="noopener">LiteProbe</a> <span id="ver"></span></div>
+<script src="/common.js"></script>
+<script src="/index.js"></script>
+</body>
+</html>

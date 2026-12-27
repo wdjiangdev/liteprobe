@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#3b82f6">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+<title>节点详情</title>
+</head>
+<body>
+<header>
+  <a class="btn" href="/">← 返回</a>
+  <h1 id="title">节点详情</h1>
+  <button class="btn" id="themeBtn" title="主题">🌓</button>
+</header>
+<main>
+  <div class="card" id="info">加载中…</div>
+  <div class="tabs section" id="ranges"></div>
+  <div class="charts" id="charts"></div>
+  <div class="section" id="pingSection" hidden><h2>延迟任务</h2><div class="charts" id="pingCharts"></div></div>
+  <div class="section card" id="traceSection" hidden>
+    <h2>路由追踪（仅管理员）</h2>
+    <div class="row"><input id="traceTarget" placeholder="域名或 IP" style="max-width:280px"><span id="tracePresets" class="row"></span><button class="btn primary" id="traceBtn">开始追踪</button></div>
+    <div id="traceOut" class="section"></div>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script src="/node.js"></script>
+</body>
+</html>
