@@ -141,15 +141,15 @@ func (a *Alerter) Evaluate(checks []Check, globalCooldown time.Duration, now tim
 // RuleInput is a snapshot of one node used to build checks (kept free of
 // server internals so the rules are unit-testable).
 type RuleInput struct {
-	ID, Name   string
-	Muted      bool
-	Online     bool
-	EverSeen   bool
-	OfflineFor time.Duration
-	CPU, Mem, Disk float64 // percent
-	Nets       []NetRule
+	ID, Name                  string
+	Muted                     bool
+	Online                    bool
+	EverSeen                  bool
+	OfflineFor                time.Duration
+	CPU, Mem, Disk            float64 // percent
+	Nets                      []NetRule
 	TrafficUsed, TrafficQuota uint64
-	DaysLeft   int // renewal days left, -9999 = unknown
+	DaysLeft                  int // renewal days left, -9999 = unknown
 }
 
 type NetRule struct {

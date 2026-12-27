@@ -27,7 +27,7 @@ case "$(uname -m)" in
 esac
 
 fetch() { # url dest
-  if command -v curl >/dev/null; then curl -fL --connect-timeout 10 --retry 2 -o "$2" "$1"
+  if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 --retry 2 -o "$2" "$1"
   elif command -v wget >/dev/null; then wget -q -T 15 -O "$2" "$1"
   else die "需要 curl 或 wget"; fi
 }

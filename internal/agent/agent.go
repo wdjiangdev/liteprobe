@@ -46,10 +46,10 @@ type Agent struct {
 	conn *websocket.Conn
 	wmu  sync.Mutex
 
-	mu       sync.Mutex
-	interval int
-	runners  map[string]*runner
-	results  []proto.TaskResult
+	mu         sync.Mutex
+	interval   int
+	runners    map[string]*runner
+	results    []proto.TaskResult
 	ipv4, ipv6 string
 }
 
@@ -81,7 +81,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.opt.Server == "" || a.opt.Token == "" {
 		return errors.New("--server 和 --token 必填")
 	}
-	go a.ipLoop(ctx)
+	ipReady := make(chan struct{})
+	go a.ipLoop(ctx, ipReady)
+	select { // wait briefly for public IP detection so the first hello carries it
+	case <-ipReady:
+	case <-time.After(20 * time.Second):
+	}
 	backoff := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -368,7 +373,8 @@ func (a *Agent) svcLoop(ctx context.Context, s proto.ServiceCheck) {
 }
 
 // ipLoop detects public IPv4/IPv6 (availability + flag lookup on the server).
-func (a *Agent) ipLoop(ctx context.Context) {
+func (a *Agent) ipLoop(ctx context.Context, ready chan struct{}) {
+	first := true
 	for {
 		v4 := publicIP("tcp4", "https://api.ipify.org")
 		if v4 == "" {
@@ -379,8 +385,17 @@ func (a *Agent) ipLoop(ctx context.Context) {
 			v6 = publicIP("tcp6", "https://ipv6.icanhazip.com")
 		}
 		a.mu.Lock()
+		changed := a.ipv4 != v4 || a.ipv6 != v6
 		a.ipv4, a.ipv6 = v4, v6
 		a.mu.Unlock()
+		if first {
+			close(ready)
+			first = false
+		} else if changed {
+			h := proto.Hello{Version: a.opt.Version, IPv4: v4, IPv6: v6}
+			a.col.HostInfo(&h)
+			a.send(proto.TypeInfo, h)
+		}
 		select {
 		case <-ctx.Done():
 			return

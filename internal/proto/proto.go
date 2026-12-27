@@ -7,16 +7,17 @@ import "encoding/json"
 // Message types.
 const (
 	// agent -> server
-	TypeHello      = "hello"      // Hello, first frame
-	TypeReport     = "report"     // Report, every 1–2s
-	TypeTaskResult = "taskres"    // []TaskResult (service checks / ping tasks)
-	TypeTraceRes   = "traceres"   // TraceResult
+	TypeHello      = "hello"    // Hello, first frame
+	TypeReport     = "report"   // Report, every 1–2s
+	TypeTaskResult = "taskres"  // []TaskResult (service checks / ping tasks)
+	TypeTraceRes   = "traceres" // TraceResult
+	TypeInfo       = "info"     // Hello without token: host info / public IP changed
 	// server -> agent
-	TypeWelcome  = "welcome"  // Welcome, reply to hello
-	TypeConfig   = "config"   // AgentConfig, pushed on change (live apply)
-	TypeTrace    = "trace"    // TraceRequest
-	TypeUpdate   = "update"   // UpdateInfo, self-update instruction
-	TypeError    = "error"    // string
+	TypeWelcome = "welcome" // Welcome, reply to hello
+	TypeConfig  = "config"  // AgentConfig, pushed on change (live apply)
+	TypeTrace   = "trace"   // TraceRequest
+	TypeUpdate  = "update"  // UpdateInfo, self-update instruction
+	TypeError   = "error"   // string
 )
 
 type Envelope struct {
@@ -59,7 +60,7 @@ type Welcome struct {
 
 // Target is one latency probe target.
 type Target struct {
-	Key      string `json:"key"`      // "ct","cu","cm" or task-specific
+	Key      string `json:"key"` // "ct","cu","cm" or task-specific
 	Name     string `json:"name"`
 	Host     string `json:"host"`     // host or IP
 	Port     int    `json:"port"`     // TCP port (tcp mode)
@@ -104,38 +105,38 @@ type NetStat struct {
 
 // Report is the periodic metrics frame.
 type Report struct {
-	Uptime    uint64    `json:"uptime"`
-	Load1     float64   `json:"load1"`
-	Load5     float64   `json:"load5"`
-	Load15    float64   `json:"load15"`
-	CPU       float64   `json:"cpu"` // percent
-	MemTotal  uint64    `json:"mem_total"`
-	MemUsed   uint64    `json:"mem_used"`
-	SwapTotal uint64    `json:"swap_total"`
-	SwapUsed  uint64    `json:"swap_used"`
-	DiskTotal uint64    `json:"disk_total"`
-	DiskUsed  uint64    `json:"disk_used"`
-	NetInRate  uint64   `json:"net_in_rate"`  // bytes/s
-	NetOutRate uint64   `json:"net_out_rate"` // bytes/s
-	NetInTotal  uint64  `json:"net_in_total"` // raw counters since boot
-	NetOutTotal uint64  `json:"net_out_total"`
-	TCPConns  int       `json:"tcp"`
-	UDPConns  int       `json:"udp"`
-	Procs     int       `json:"procs"`
-	Nets      []NetStat `json:"nets"`
+	Uptime      uint64    `json:"uptime"`
+	Load1       float64   `json:"load1"`
+	Load5       float64   `json:"load5"`
+	Load15      float64   `json:"load15"`
+	CPU         float64   `json:"cpu"` // percent
+	MemTotal    uint64    `json:"mem_total"`
+	MemUsed     uint64    `json:"mem_used"`
+	SwapTotal   uint64    `json:"swap_total"`
+	SwapUsed    uint64    `json:"swap_used"`
+	DiskTotal   uint64    `json:"disk_total"`
+	DiskUsed    uint64    `json:"disk_used"`
+	NetInRate   uint64    `json:"net_in_rate"`  // bytes/s
+	NetOutRate  uint64    `json:"net_out_rate"` // bytes/s
+	NetInTotal  uint64    `json:"net_in_total"` // raw counters since boot
+	NetOutTotal uint64    `json:"net_out_total"`
+	TCPConns    int       `json:"tcp"`
+	UDPConns    int       `json:"udp"`
+	Procs       int       `json:"procs"`
+	Nets        []NetStat `json:"nets"`
 }
 
 // TaskResult carries one service-check or ping-task sample.
 type TaskResult struct {
-	Kind   string  `json:"kind"` // "svc" | "ping"
-	ID     string  `json:"id"`
-	OK     bool    `json:"ok"`
-	Ms     float64 `json:"ms"`
-	Loss   float64 `json:"loss,omitempty"`
-	Code   int     `json:"code,omitempty"`
-	Err    string  `json:"err,omitempty"`
-	CertExpiry int64 `json:"cert_expiry,omitempty"` // unix seconds
-	At     int64   `json:"at"`
+	Kind       string  `json:"kind"` // "svc" | "ping"
+	ID         string  `json:"id"`
+	OK         bool    `json:"ok"`
+	Ms         float64 `json:"ms"`
+	Loss       float64 `json:"loss,omitempty"`
+	Code       int     `json:"code,omitempty"`
+	Err        string  `json:"err,omitempty"`
+	CertExpiry int64   `json:"cert_expiry,omitempty"` // unix seconds
+	At         int64   `json:"at"`
 }
 
 type TraceRequest struct {

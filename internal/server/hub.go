@@ -104,15 +104,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	n := s.store.node(node.ID)
 	oldIP := n.Info.IPv4 + n.Info.IPv6
 	n.Info = proto2info(hello, n.Info)
-	if n.Info.IPv4 == "" && n.Info.IPv6 == "" {
-		if ip := net.ParseIP(remote); ip != nil {
-			if ip.To4() != nil {
-				n.Info.IPv4 = remote
-			} else {
-				n.Info.IPv6 = remote
-			}
-		}
-	}
+	fillRemote(&n.Info, remote)
 	n.Info.LastSeen = time.Now().Unix()
 	needGeo := s.store.D.Settings.GeoLookup && (n.Info.Country == "" || oldIP != n.Info.IPv4+n.Info.IPv6)
 	geoIP := firstNonEmpty(n.Info.IPv4, n.Info.IPv6, remote)
@@ -184,6 +176,20 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 					s.onTaskResult(node.ID, tr)
 				}
 			}
+		case proto.TypeInfo:
+			var h proto.Hello
+			if json.Unmarshal(env.D, &h) == nil {
+				s.store.mu.Lock()
+				if n := s.store.node(node.ID); n != nil {
+					old := n.Info.IPv4 + n.Info.IPv6
+					n.Info = proto2info(h, n.Info)
+					fillRemote(&n.Info, remote)
+					if s.store.D.Settings.GeoLookup && old != n.Info.IPv4+n.Info.IPv6 {
+						go s.lookupCountry(node.ID, firstNonEmpty(n.Info.IPv4, n.Info.IPv6))
+					}
+				}
+				s.store.mu.Unlock()
+			}
 		case proto.TypeTraceRes:
 			var tr proto.TraceResult
 			if json.Unmarshal(env.D, &tr) == nil {
@@ -194,6 +200,20 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 				s.mu.Unlock()
 			}
 		}
+	}
+}
+
+// fillRemote uses the connection's source address for an address family the
+// agent could not detect itself.
+func fillRemote(info *NodeInfo, remote string) {
+	ip := net.ParseIP(remote)
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() {
+		return
+	}
+	if ip.To4() != nil && info.IPv4 == "" {
+		info.IPv4 = ip.String()
+	} else if ip.To4() == nil && info.IPv6 == "" {
+		info.IPv6 = ip.String()
 	}
 }
 

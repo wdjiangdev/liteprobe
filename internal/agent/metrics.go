@@ -47,7 +47,9 @@ func NewCollector(proc, root string) *Collector {
 	return c
 }
 
-func (c *Collector) p(parts ...string) string { return filepath.Join(append([]string{c.Proc}, parts...)...) }
+func (c *Collector) p(parts ...string) string {
+	return filepath.Join(append([]string{c.Proc}, parts...)...)
+}
 
 func inContainer() bool {
 	if _, err := os.Stat("/.dockerenv"); err == nil {

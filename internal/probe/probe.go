@@ -20,10 +20,53 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
-// TCPPing measures TCP connect time.
+type dnsEntry struct {
+	ip  string
+	exp time.Time
+}
+
+var dnsCache sync.Map
+
+// resolve caches lookups for 5 minutes so that probes measure the network
+// round trip, not resolver latency.
+func resolve(host string) (string, error) {
+	if net.ParseIP(host) != nil {
+		return host, nil
+	}
+	if v, ok := dnsCache.Load(host); ok && time.Now().Before(v.(dnsEntry).exp) {
+		return v.(dnsEntry).ip, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(ips) == 0 {
+		if v, ok := dnsCache.Load(host); ok { // keep using a stale answer
+			return v.(dnsEntry).ip, nil
+		}
+		if err == nil {
+			err = errors.New("no address")
+		}
+		return "", err
+	}
+	ip := ips[0].IP
+	for _, a := range ips { // prefer IPv4 like the default targets
+		if a.IP.To4() != nil {
+			ip = a.IP
+			break
+		}
+	}
+	dnsCache.Store(host, dnsEntry{ip.String(), time.Now().Add(5 * time.Minute)})
+	return ip.String(), nil
+}
+
+// TCPPing measures TCP connect time (DNS resolved beforehand and cached).
 func TCPPing(host string, port int, timeout time.Duration) (time.Duration, error) {
+	ip, err := resolve(host)
+	if err != nil {
+		return 0, err
+	}
 	start := time.Now()
-	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(port)), timeout)
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, fmt.Sprint(port)), timeout)
 	if err != nil {
 		return 0, err
 	}
@@ -38,10 +81,11 @@ var icmpMu sync.Mutex
 // ICMPPing sends one echo request. It tries an unprivileged datagram socket
 // first (needs net.ipv4.ping_group_range) and falls back to a raw socket (root).
 func ICMPPing(host string, timeout time.Duration) (time.Duration, error) {
-	ipa, err := net.ResolveIPAddr("ip", host)
+	ip, err := resolve(host)
 	if err != nil {
 		return 0, err
 	}
+	ipa := &net.IPAddr{IP: net.ParseIP(ip)}
 	v6 := ipa.IP.To4() == nil
 	icmpMu.Lock()
 	icmpSeq++

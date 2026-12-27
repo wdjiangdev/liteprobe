@@ -159,7 +159,7 @@ func (s *Server) lookupCountry(nodeID, ip string) {
 
 type binInfo struct {
 	path, sum string
-	mod      time.Time
+	mod       time.Time
 }
 
 var binCache sync.Map

@@ -163,35 +163,35 @@ type NetView struct {
 }
 
 type NodeView struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Group     string    `json:"group"`
-	Hidden    bool      `json:"hidden,omitempty"`
-	Country   string    `json:"country"`
-	OS        string    `json:"os"`
-	Arch      string    `json:"arch"`
-	Virt      string    `json:"virt"`
-	CPUModel  string    `json:"cpu_model"`
-	CPUCores  int       `json:"cpu_cores"`
-	IPv4      bool      `json:"has_ipv4"`
-	IPv6      bool      `json:"has_ipv6"`
-	Version   string    `json:"version"`
-	Online    bool      `json:"online"`
-	LastSeen  int64     `json:"last_seen"`
-	Report    *proto.Report `json:"report,omitempty"`
-	Nets      []NetView `json:"nets"`
-	TrafficUsed  uint64 `json:"traffic_used"`
-	TrafficIn    uint64 `json:"traffic_in"`
-	TrafficOut   uint64 `json:"traffic_out"`
-	TrafficQuota uint64 `json:"traffic_quota"`
-	TrafficMode  string `json:"traffic_mode"`
-	TrafficReset int64  `json:"traffic_reset"`
-	Expire    string    `json:"expire,omitempty"`
-	DaysLeft  *int      `json:"days_left,omitempty"`
-	Price     float64   `json:"price,omitempty"`
-	Currency  string    `json:"currency,omitempty"`
-	Cycle     string    `json:"cycle,omitempty"`
-	Labels    string    `json:"labels,omitempty"`
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	Group        string        `json:"group"`
+	Hidden       bool          `json:"hidden,omitempty"`
+	Country      string        `json:"country"`
+	OS           string        `json:"os"`
+	Arch         string        `json:"arch"`
+	Virt         string        `json:"virt"`
+	CPUModel     string        `json:"cpu_model"`
+	CPUCores     int           `json:"cpu_cores"`
+	IPv4         bool          `json:"has_ipv4"`
+	IPv6         bool          `json:"has_ipv6"`
+	Version      string        `json:"version"`
+	Online       bool          `json:"online"`
+	LastSeen     int64         `json:"last_seen"`
+	Report       *proto.Report `json:"report,omitempty"`
+	Nets         []NetView     `json:"nets"`
+	TrafficUsed  uint64        `json:"traffic_used"`
+	TrafficIn    uint64        `json:"traffic_in"`
+	TrafficOut   uint64        `json:"traffic_out"`
+	TrafficQuota uint64        `json:"traffic_quota"`
+	TrafficMode  string        `json:"traffic_mode"`
+	TrafficReset int64         `json:"traffic_reset"`
+	Expire       string        `json:"expire,omitempty"`
+	DaysLeft     *int          `json:"days_left,omitempty"`
+	Price        float64       `json:"price,omitempty"`
+	Currency     string        `json:"currency,omitempty"`
+	Cycle        string        `json:"cycle,omitempty"`
+	Labels       string        `json:"labels,omitempty"`
 }
 
 type SvcRunnerView struct {
@@ -221,14 +221,14 @@ type PingView struct {
 }
 
 type State struct {
-	Title    string     `json:"title"`
-	Version  string     `json:"version"`
-	Admin    bool       `json:"admin"`
-	Now      int64      `json:"now"`
+	Title    string      `json:"title"`
+	Version  string      `json:"version"`
+	Admin    bool        `json:"admin"`
+	Now      int64       `json:"now"`
 	Groups   []GroupView `json:"groups"`
-	Nodes    []NodeView `json:"nodes"`
-	Services []SvcView  `json:"services"`
-	Pings    []PingView `json:"pings"`
+	Nodes    []NodeView  `json:"nodes"`
+	Services []SvcView   `json:"services"`
+	Pings    []PingView  `json:"pings"`
 }
 
 type GroupView struct {
@@ -262,7 +262,7 @@ func (s *Server) publicState(admin bool) State {
 			TrafficUsed: n.Traffic.Used(n.Mode), TrafficIn: n.Traffic.In, TrafficOut: n.Traffic.Out,
 			TrafficQuota: uint64(n.QuotaGB * (1 << 30)), TrafficMode: firstNonEmpty(n.Mode, "sum"),
 			TrafficReset: NextReset(now.In(s.loc), n.ResetDay).Unix(),
-			Expire: n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels}
+			Expire:       n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels}
 		if d := s.daysLeft(n.Expire, now); d != -9999 {
 			v.DaysLeft = &d
 		}

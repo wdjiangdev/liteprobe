@@ -78,11 +78,11 @@ type Server struct {
 	alert *Alerter
 	loc   *time.Location
 
-	mu     sync.Mutex
-	rt     map[string]*nodeRT
-	svcRes map[string]map[string]*taskRes // service id -> runner -> last
+	mu      sync.Mutex
+	rt      map[string]*nodeRT
+	svcRes  map[string]map[string]*taskRes // service id -> runner -> last
 	pingRes map[string]map[string]*taskRes // task id -> source node -> last
-	traces map[string]*traceEntry
+	traces  map[string]*traceEntry
 	svcNext map[string]time.Time
 
 	loginMu    sync.Mutex

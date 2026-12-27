@@ -92,25 +92,25 @@ type NodeInfo struct {
 }
 
 type Node struct {
-	ID         string      `json:"id"`
-	Name       string      `json:"name"`
-	Token      string      `json:"token"`
-	GroupID    string      `json:"group_id"`
-	Hidden     bool        `json:"hidden"`
-	Sort       int         `json:"sort"`
-	Country    string      `json:"country"` // manual override (ISO code)
-	Mute       bool        `json:"mute"`
-	NoUpdate   bool        `json:"no_update"`
+	ID           string      `json:"id"`
+	Name         string      `json:"name"`
+	Token        string      `json:"token"`
+	GroupID      string      `json:"group_id"`
+	Hidden       bool        `json:"hidden"`
+	Sort         int         `json:"sort"`
+	Country      string      `json:"country"` // manual override (ISO code)
+	Mute         bool        `json:"mute"`
+	NoUpdate     bool        `json:"no_update"`
 	NetsOverride []NetTarget `json:"nets_override,omitempty"`
 	// billing
-	ResetDay int     `json:"reset_day"` // 1..31, 0 = 1
-	QuotaGB  float64 `json:"quota_gb"`
-	Mode     string  `json:"mode"` // in | out | max | sum
-	Expire   string  `json:"expire"` // YYYY-MM-DD
-	Price    float64 `json:"price"`
-	Currency string  `json:"currency"`
-	Cycle    string  `json:"cycle"`
-	Labels   string  `json:"labels"`
+	ResetDay int      `json:"reset_day"` // 1..31, 0 = 1
+	QuotaGB  float64  `json:"quota_gb"`
+	Mode     string   `json:"mode"`   // in | out | max | sum
+	Expire   string   `json:"expire"` // YYYY-MM-DD
+	Price    float64  `json:"price"`
+	Currency string   `json:"currency"`
+	Cycle    string   `json:"cycle"`
+	Labels   string   `json:"labels"`
 	Info     NodeInfo `json:"info"`
 	Traffic  Traffic  `json:"traffic"`
 }
