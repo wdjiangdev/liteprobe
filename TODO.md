@@ -21,7 +21,8 @@
 ## 二期
 - [ ] 1. 告警：Telegram + Webhook；离线/上线、CPU/内存/硬盘超阈值 N 分钟、三网丢包/延迟超阈值、月流量将满、续费将到期、服务监控故障、SSL 将过期；单节点静音、冷却去重、测试发送
   - [x] 规则引擎 + 单元测试、Telegram/Webhook 发送、后台配置与测试按钮
-  - [ ] 真实通道联调
+  - [x] Webhook 实测（测试通知、离线、CPU、线路告警均送达）
+  - [ ] Telegram 实测（需用户提供 Bot Token / Chat ID）
 - [x] 2. 月流量：每节点重置日、配额(GB)、计量方式（入/出/取大/合计）；服务端持久化，处理计数器归零
 - [x] 3. 到期与价格：续费日、价格+币种+周期、配置标签；首页显示剩余天数，到期提醒
 - [x] 4. 历史图表：24 小时 1 分钟粒度 + 30 天 15 分钟粒度（三网延迟/丢包/CPU/内存/网速/流量）；节点详情页手写 canvas 图表；自动清理
@@ -30,14 +31,14 @@
 - [x] 5. 服务监控：HTTP(S)/TCP，服务端或指定 Agent 执行，状态/延迟历史，SSL 证书到期检查
 - [x] 6. 分组与隐藏：节点分组、首页分组标签筛选；单节点隐藏（登录后可见）；公开页不暴露 IP
 - [x] 7. 自动注册：分组注册 token，一条命令批量安装、主机名自动命名；自动识别国家旗帜与 IPv4/IPv6
-- [ ] 8. Agent 自更新（服务端提供新版本，校验后替换自身，可开关）；Docker 镜像/compose；容器/LXC 内准确采集（cgroup 感知、可挂载宿主 /proc）
+- [x] 8. Agent 自更新（服务端提供新版本，校验后替换自身，可开关）；Docker 镜像/compose；容器/LXC 内准确采集（cgroup 感知、可挂载宿主 /proc）
   - [x] 自更新（SHA-256 校验、原子替换、全局/单节点开关）
   - [x] cgroup v1/v2 感知、--proc/--root 宿主挂载
   - [x] Dockerfile / docker-compose
 
 ## 三期
 - [x] 9. 节点互 ping / 自定义目标延迟任务（后台定义、图表）；按需路由追踪（内置 ICMP traceroute，回落系统 traceroute），仅管理员，不执行任意命令
-- [ ] 10. 公开只读 JSON API（文档、可选 token）、深色主题（跟随系统 + 切换）、PWA（manifest + service worker）
+- [x] 10. 公开只读 JSON API（文档、可选 token）、深色主题（跟随系统 + 切换）、PWA（manifest + service worker）
   - [x] /api/v1 只读接口 + 可选 token、深色主题、PWA
   - [x] API 文档
 

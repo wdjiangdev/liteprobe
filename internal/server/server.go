@@ -247,8 +247,6 @@ func (s *Server) evalAlerts(now time.Time) {
 	checks = append(checks, s.serviceChecks(as, now)...)
 	s.store.mu.RUnlock()
 	if !as.Enabled {
-		// still run the state machine so enabling later doesn't flood; drop events
-		s.alert.Evaluate(checks, time.Duration(as.CooldownMin)*time.Minute, now)
 		return
 	}
 	for _, e := range s.alert.Evaluate(checks, time.Duration(as.CooldownMin)*time.Minute, now) {
