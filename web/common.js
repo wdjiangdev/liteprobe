@@ -80,8 +80,8 @@ function drawChart(cv, times, series, opt = {}) {
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight || 180;
   cv.width = W * dpr; cv.height = H * dpr;
   const c = cv.getContext('2d'); c.scale(dpr, dpr); c.clearRect(0, 0, W, H);
-  const fmt = opt.fmt || (v => (+v).toFixed(v < 10 ? 1 : 0) + (opt.unit || ''));
-  const L = 52, R = 10, T = 10, B = 22, pw = W - L - R, ph = H - T - B;
+  const fmt = opt.fmt || (v => (+v).toFixed(v < 1 ? 2 : v < 10 ? 1 : 0) + (opt.unit || ''));
+  const L = 58, R = 14, T = 10, B = 22, pw = W - L - R, ph = H - T - B;
   let max = opt.max || 0;
   series.forEach(s => s.vals.forEach(v => { if (v != null && v > max) max = v; }));
   if (!opt.max) max = max <= 0 ? 1 : max * 1.1;
@@ -97,6 +97,7 @@ function drawChart(cv, times, series, opt = {}) {
   for (let i = 0; i < 6 && n > 1; i++) {
     const idx = Math.round(i / 5 * (n - 1)), d = new Date(times[idx] * 1000);
     const lab = span > 2 * 86400 ? `${d.getMonth() + 1}/${d.getDate()}` : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    c.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
     c.fillText(lab, X(idx), H - 6);
   }
   series.forEach((s, k) => {
@@ -104,6 +105,8 @@ function drawChart(cv, times, series, opt = {}) {
     let pen = false;
     s.vals.forEach((v, i) => { if (v == null) { pen = false; return; } pen ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v)); pen = true; });
     c.stroke();
+    c.fillStyle = c.strokeStyle; // isolated points
+    s.vals.forEach((v, i) => { if (v != null && s.vals[i - 1] == null && s.vals[i + 1] == null) c.fillRect(X(i) - 1.5, Y(v) - 1.5, 3, 3); });
   });
   // hover tooltip
   cv.onmousemove = cv.ontouchstart = e => {

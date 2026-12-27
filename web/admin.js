@@ -193,12 +193,13 @@ const ALERT_FIELDS = [['enabled', '启用告警', 'check'], ['telegram_token', '
   ['loss', '三网丢包阈值 %', 'number'], ['latency', '三网延迟阈值 ms', 'number'], ['net_minutes', '线路持续（分钟）', 'number'],
   ['traffic_pct', '流量达配额 %', 'number'], ['renew_days', '到期前提醒（天）', 'number'], ['ssl_days', 'SSL 到期前提醒（天）', 'number'],
   ['cooldown_min', '持续告警重复间隔（分钟，0=不重复）', 'number']];
+const KINDS = { offline: '离线', cpu: 'CPU', mem: '内存', disk: '硬盘', net: '线路', traffic: '流量', renew: '续费', service: '服务', ssl: '证书', test: '测试' };
 function alerts() {
   $('#pane').innerHTML = `<div class="card"><div id="alertForm">${formHTML(ALERT_FIELDS, D.settings.alert)}</div>
     <div class="row" style="margin-top:10px"><button class="btn primary" id="saveAlert">保存</button><button class="btn" id="testAlert">发送测试通知</button>
     <span class="muted">单节点静音在节点「编辑」里设置。</span></div></div>
     <div class="section"><h2>最近告警</h2><div class="tablewrap"><table><thead><tr><th>时间</th><th>类型</th><th>状态</th><th>内容</th></tr></thead><tbody>
-    ${(D.events || []).slice().reverse().map(e => `<tr><td>${new Date(e.time * 1000).toLocaleString('zh-CN', { hour12: false })}</td><td>${esc(e.kind)}</td><td>${esc(e.title)}</td><td style="white-space:normal">${esc(e.message)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">暂无</td></tr>'}
+    ${(D.events || []).slice().reverse().map(e => `<tr><td>${new Date(e.time * 1000).toLocaleString('zh-CN', { hour12: false })}</td><td>${esc(KINDS[e.kind] || e.kind)}</td><td>${esc(e.title)}</td><td style="white-space:normal">${esc(e.message)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">暂无</td></tr>'}
     </tbody></table></div></div>`;
   $('#saveAlert').onclick = () => act('/api/admin/settings', { alert: readForm($('#alertForm'), ALERT_FIELDS, D.settings.alert) });
   $('#testAlert').onclick = async () => {

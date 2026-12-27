@@ -39,7 +39,7 @@ function chartDefs() {
     { title: '三网延迟', unit: 'ms', s: nets.map(x => S('lat_' + x.key, x.name, x.color)) },
     { title: '三网丢包', unit: '%', max: 100, s: nets.map(x => S('loss_' + x.key, x.name, x.color)) },
     { title: 'CPU / 内存 / 硬盘', unit: '%', max: 100, s: [S('cpu', 'CPU', '#ef4444'), S('mem', '内存', '#8b5cf6'), S('disk', '硬盘', '#64748b')] },
-    { title: '网速', fmt: v => fmtSpeed(v), s: [S('in', '下行', '#10b981'), S('out', '上行', '#3b82f6')] },
+    { title: '网速', fmt: v => fmtBytes(v, v >= 1024 * 1024 ? 1 : 0) + '/s', s: [S('in', '下行', '#10b981'), S('out', '上行', '#3b82f6')] },
     { title: '负载', s: [S('load', 'load1', '#f59e0b')] },
   ];
 }
