@@ -73,7 +73,7 @@ docker run -d --name liteprobe-agent --restart=always --net=host --pid=host \
   - 电信 `gd-ct-v4.ip.zstaticcdn.com:80`
   - 联通 `gd-cu-v4.ip.zstaticcdn.com:80`
   - 移动 `gd-cm-v4.ip.zstaticcdn.com:80`
-- 默认方式为 **TCP 建连测时**（不需要 root、不受 ICMP 屏蔽影响），每 3 秒一次，丢包率按最近 100 次计算。
+- 默认方式为 **TCP 建连测时**（不需要 root、不受 ICMP 屏蔽影响），每 3 秒一次，单次超时 1 秒（超时说明 SYN 丢失重传，计为丢包），丢包率按最近 100 次计算。
 - 可在 **后台 → 三网目标** 改为任意 `host:port` 或 ICMP（ICMP 需要 root 或 `net.ipv4.ping_group_range` 权限，无权限时自动回退 TCP）。修改后实时下发到所有 Agent；单个节点可在「编辑节点」里单独覆盖。
 
 ## 国家识别

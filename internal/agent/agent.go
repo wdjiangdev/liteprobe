@@ -324,9 +324,11 @@ func (a *Agent) pingLoop(ctx context.Context, r *runner, t proto.Target, taskID 
 	if iv < time.Second {
 		iv = 3 * time.Second
 	}
-	timeout := iv
-	if timeout > 3*time.Second {
-		timeout = 3 * time.Second
+	// Like ServerStatus: a TCP probe slower than 1s means the first SYN was
+	// lost and retransmitted, so it counts as packet loss, not as latency.
+	timeout := time.Second
+	if t.Method == "icmp" {
+		timeout = 2 * time.Second
 	}
 	tk := time.NewTicker(iv)
 	defer tk.Stop()
