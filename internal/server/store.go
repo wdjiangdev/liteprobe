@@ -1,0 +1,260 @@
+package server
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"sync"
+
+	"github.com/wdjiangdev/liteprobe/internal/proto"
+)
+
+// NetTarget is a configurable three-network probe target.
+type NetTarget struct {
+	Key      string `json:"key"` // ct | cu | cm
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Method   string `json:"method"`   // tcp | icmp
+	Interval int    `json:"interval"` // seconds
+}
+
+func (t NetTarget) proto() proto.Target {
+	return proto.Target{Key: t.Key, Name: t.Name, Host: t.Host, Port: t.Port, Method: t.Method, Interval: t.Interval}
+}
+
+// DefaultNets: Guangdong CT/CU/CM IPv4 endpoints (port 80) used by
+// ServerStatus-Rust; reachable from most overseas VPS.
+func DefaultNets() []NetTarget {
+	return []NetTarget{
+		{Key: "ct", Name: "电信", Host: "gd-ct-v4.ip.zstaticcdn.com", Port: 80, Method: "tcp", Interval: 3},
+		{Key: "cu", Name: "联通", Host: "gd-cu-v4.ip.zstaticcdn.com", Port: 80, Method: "tcp", Interval: 3},
+		{Key: "cm", Name: "移动", Host: "gd-cm-v4.ip.zstaticcdn.com", Port: 80, Method: "tcp", Interval: 3},
+	}
+}
+
+type AlertSettings struct {
+	Enabled       bool    `json:"enabled"`
+	TelegramToken string  `json:"telegram_token"`
+	TelegramChat  string  `json:"telegram_chat"`
+	WebhookURL    string  `json:"webhook_url"`
+	OfflineSec    int     `json:"offline_sec"`
+	CPU           float64 `json:"cpu"`  // percent, 0 = off
+	Mem           float64 `json:"mem"`  // percent
+	Disk          float64 `json:"disk"` // percent
+	ResMinutes    int     `json:"res_minutes"`
+	Loss          float64 `json:"loss"`    // percent
+	Latency       float64 `json:"latency"` // ms
+	NetMinutes    int     `json:"net_minutes"`
+	TrafficPct    float64 `json:"traffic_pct"`
+	RenewDays     int     `json:"renew_days"`
+	SSLDays       int     `json:"ssl_days"`
+	CooldownMin   int     `json:"cooldown_min"` // repeat interval while still firing, 0 = never
+}
+
+type Settings struct {
+	AdminHash      string        `json:"admin_hash"`
+	SessionSecret  string        `json:"session_secret"`
+	SiteTitle      string        `json:"site_title"`
+	BaseURL        string        `json:"base_url"` // public URL used in install commands; empty = from request
+	Timezone       string        `json:"timezone"`
+	ReportInterval int           `json:"report_interval"`
+	Nets           []NetTarget   `json:"nets"`
+	APIToken       string        `json:"api_token"` // optional token for /api/v1
+	AutoUpdate     bool          `json:"auto_update"`
+	GeoLookup      bool          `json:"geo_lookup"`
+	Alert          AlertSettings `json:"alert"`
+}
+
+type Group struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	RegToken string `json:"reg_token"`
+	Sort     int    `json:"sort"`
+}
+
+// NodeInfo is reported by the agent and persisted.
+type NodeInfo struct {
+	Hostname  string `json:"hostname"`
+	MachineID string `json:"machine_id"`
+	OS        string `json:"os"`
+	Kernel    string `json:"kernel"`
+	Arch      string `json:"arch"`
+	CPUModel  string `json:"cpu_model"`
+	CPUCores  int    `json:"cpu_cores"`
+	Virt      string `json:"virt"`
+	IPv4      string `json:"ipv4"`
+	IPv6      string `json:"ipv6"`
+	Country   string `json:"country"`
+	Version   string `json:"version"`
+	LastSeen  int64  `json:"last_seen"`
+}
+
+type Node struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Token      string      `json:"token"`
+	GroupID    string      `json:"group_id"`
+	Hidden     bool        `json:"hidden"`
+	Sort       int         `json:"sort"`
+	Country    string      `json:"country"` // manual override (ISO code)
+	Mute       bool        `json:"mute"`
+	NoUpdate   bool        `json:"no_update"`
+	NetsOverride []NetTarget `json:"nets_override,omitempty"`
+	// billing
+	ResetDay int     `json:"reset_day"` // 1..31, 0 = 1
+	QuotaGB  float64 `json:"quota_gb"`
+	Mode     string  `json:"mode"` // in | out | max | sum
+	Expire   string  `json:"expire"` // YYYY-MM-DD
+	Price    float64 `json:"price"`
+	Currency string  `json:"currency"`
+	Cycle    string  `json:"cycle"`
+	Labels   string  `json:"labels"`
+	Info     NodeInfo `json:"info"`
+	Traffic  Traffic  `json:"traffic"`
+}
+
+type Service struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Type     string   `json:"type"` // http | tcp
+	Target   string   `json:"target"`
+	Interval int      `json:"interval"`
+	Timeout  int      `json:"timeout"`
+	Keyword  string   `json:"keyword"`
+	Insecure bool     `json:"insecure"`
+	Runners  []string `json:"runners"` // "server" and/or node ids
+	Public   bool     `json:"public"`
+}
+
+type PingTask struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Sources    []string `json:"sources"`     // node ids
+	TargetNode string   `json:"target_node"` // node id (uses its IPv4) or empty
+	Host       string   `json:"host"`
+	Port       int      `json:"port"`
+	Method     string   `json:"method"`
+	Interval   int      `json:"interval"`
+	Public     bool     `json:"public"`
+}
+
+type Data struct {
+	Settings  Settings    `json:"settings"`
+	Groups    []*Group    `json:"groups"`
+	Nodes     []*Node     `json:"nodes"`
+	Services  []*Service  `json:"services"`
+	PingTasks []*PingTask `json:"ping_tasks"`
+}
+
+// Store guards Data and persists it as one JSON file.
+type Store struct {
+	mu   sync.RWMutex
+	path string
+	D    Data
+}
+
+func NewID() string { return RandHex(4) }
+
+func RandHex(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func LoadStore(path string) (*Store, error) {
+	s := &Store{path: path}
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(b, &s.D); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	st := &s.D.Settings
+	if st.SessionSecret == "" {
+		st.SessionSecret = RandHex(32)
+	}
+	if st.SiteTitle == "" {
+		st.SiteTitle = "LiteProbe 探针"
+	}
+	if st.Timezone == "" {
+		st.Timezone = "Asia/Shanghai"
+	}
+	if st.ReportInterval <= 0 {
+		st.ReportInterval = 2
+	}
+	if len(st.Nets) == 0 {
+		st.Nets = DefaultNets()
+		st.GeoLookup = true
+	}
+	a := &st.Alert
+	if a.OfflineSec == 0 {
+		*a = AlertSettings{OfflineSec: 60, CPU: 90, Mem: 90, Disk: 90, ResMinutes: 5, Loss: 30, Latency: 300,
+			NetMinutes: 5, TrafficPct: 90, RenewDays: 7, SSLDays: 14, CooldownMin: 60}
+	}
+	if len(s.D.Groups) == 0 {
+		s.D.Groups = []*Group{{ID: "default", Name: "默认", RegToken: RandHex(16)}}
+	}
+	return s, nil
+}
+
+// Save writes atomically. Caller must not hold the write lock.
+func (s *Store) Save() error {
+	s.mu.RLock()
+	b, err := json.MarshalIndent(&s.D, "", "  ")
+	s.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func (s *Store) node(id string) *Node {
+	for _, n := range s.D.Nodes {
+		if n.ID == id {
+			return n
+		}
+	}
+	return nil
+}
+
+func (s *Store) group(id string) *Group {
+	for _, g := range s.D.Groups {
+		if g.ID == id {
+			return g
+		}
+	}
+	return nil
+}
+
+func (s *Store) nodeByToken(tok string) *Node {
+	for _, n := range s.D.Nodes {
+		if n.Token == tok {
+			return n
+		}
+	}
+	return nil
+}
+
+func (s *Store) groupByRegToken(tok string) *Group {
+	for _, g := range s.D.Groups {
+		if g.RegToken != "" && g.RegToken == tok {
+			return g
+		}
+	}
+	return nil
+}
+
+func (s *Store) netsFor(n *Node) []NetTarget {
+	if len(n.NetsOverride) > 0 {
+		return n.NetsOverride
+	}
+	return s.D.Settings.Nets
+}
