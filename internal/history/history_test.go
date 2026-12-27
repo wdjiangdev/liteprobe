@@ -1,0 +1,82 @@
+package history
+
+import (
+	"math"
+	"path/filepath"
+	"testing"
+)
+
+func TestMinuteAveraging(t *testing.T) {
+	s := NewSeries()
+	base := int64(1_700_000_040) // minute aligned (divisible by 60)
+	for i := 0; i < 60; i += 2 {
+		s.Add(base+int64(i), float64(i)) // 0..58 → avg 29
+	}
+	s.Tick(base + 61)
+	pts := s.Fine.Range(base, base)
+	if len(pts) != 1 || pts[0].V != 29 {
+		t.Fatalf("fine avg = %+v", pts)
+	}
+}
+
+func TestDownsampleTo15Min(t *testing.T) {
+	s := NewSeries()
+	base := int64(1_700_000_100) - int64(1_700_000_100)%CoarseStep
+	// one sample per minute for 30 minutes, value = minute index
+	for m := 0; m < 30; m++ {
+		s.Add(base+int64(m*60), float64(m))
+	}
+	s.Tick(base + 31*60)
+	c := s.Coarse.Range(base, base+CoarseStep)
+	if len(c) != 2 {
+		t.Fatalf("want 2 coarse points, got %d", len(c))
+	}
+	if c[0].V != 7 || c[1].V != 22 { // avg(0..14)=7, avg(15..29)=22
+		t.Fatalf("coarse = %+v", c)
+	}
+	// Query over 7 days uses coarse ring
+	if q := s.Query(base-86400*7, base+CoarseStep); len(q) == 0 || q[len(q)-1].V != 22 {
+		t.Fatalf("query coarse = %v", q[len(q)-1])
+	}
+}
+
+func TestRingGapAndWrap(t *testing.T) {
+	r := NewRing(60, 10)
+	r.Put(600, 1)
+	r.Put(660, 2)
+	r.Put(600+60*5, 6) // gap of 3 slots → NaN
+	pts := r.Range(600, 900)
+	if len(pts) != 6 || !math.IsNaN(float64(pts[2].V)) || pts[5].V != 6 {
+		t.Fatalf("gap: %+v", pts)
+	}
+	r.Put(600+60*30, 9) // jump past capacity clears all
+	pts = r.Range(0, 600+60*30)
+	if len(pts) != 10 || pts[9].V != 9 || !math.IsNaN(float64(pts[0].V)) {
+		t.Fatalf("wrap: %+v", pts)
+	}
+	r.Put(600, 5) // too old, ignored
+	if p := r.Range(600, 600); len(p) != 0 {
+		t.Fatalf("old point visible: %v", p)
+	}
+}
+
+func TestPruneAndPersist(t *testing.T) {
+	st := NewStore()
+	st.Add("n:a:cpu", 1000, 10)
+	st.Add("n:b:cpu", 1_700_000_000, 10)
+	st.Tick(1_700_000_100)
+	if len(st.M) != 1 {
+		t.Fatalf("prune failed: %v", st.Keys(""))
+	}
+	p := filepath.Join(t.TempDir(), "h.gob")
+	if err := st.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	st2 := NewStore()
+	if err := st2.Load(p); err != nil {
+		t.Fatal(err)
+	}
+	if pts := st2.Query("n:b:cpu", 1_700_000_000-60, 1_700_000_100); len(pts) == 0 {
+		t.Fatal("no points after load")
+	}
+}

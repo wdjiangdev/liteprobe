@@ -1,0 +1,276 @@
+// Package history keeps compact time series in fixed-size rings:
+// 24h at 1-minute resolution and 30d at 15-minute resolution.
+// Raw samples are averaged into the minute bucket, minute averages into the
+// 15-minute bucket. Everything lives in memory and is snapshotted to one gob file.
+package history
+
+import (
+	"compress/gzip"
+	"encoding/gob"
+	"math"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+)
+
+const (
+	FineStep    = 60
+	FineSlots   = 1440 // 24h
+	CoarseStep  = 900
+	CoarseSlots = 2880 // 30d
+)
+
+var NaN = float32(math.NaN())
+
+// Ring is a circular buffer addressed by absolute slot number (ts/Step).
+type Ring struct {
+	Step int64
+	Head int64 // absolute slot of the most recent write, 0 = empty
+	Vals []float32
+}
+
+func NewRing(step int64, n int) *Ring {
+	r := &Ring{Step: step, Vals: make([]float32, n)}
+	for i := range r.Vals {
+		r.Vals[i] = NaN
+	}
+	return r
+}
+
+func (r *Ring) Put(ts int64, v float32) {
+	slot := ts / r.Step
+	n := int64(len(r.Vals))
+	if r.Head == 0 {
+		r.Head = slot
+	}
+	if slot > r.Head {
+		gap := slot - r.Head
+		if gap > n {
+			gap = n
+		}
+		for i := int64(1); i <= gap; i++ {
+			r.Vals[(slot-gap+i)%n] = NaN
+		}
+		r.Head = slot
+	} else if slot <= r.Head-n {
+		return // too old
+	}
+	r.Vals[slot%n] = v
+}
+
+// Point is a [unix ts, value] pair; value NaN means no data.
+type Point struct {
+	T int64
+	V float32
+}
+
+// Range returns the points with timestamps in [from, to].
+func (r *Ring) Range(from, to int64) []Point {
+	if r.Head == 0 {
+		return nil
+	}
+	n := int64(len(r.Vals))
+	lo, hi := from/r.Step, to/r.Step
+	if hi > r.Head {
+		hi = r.Head
+	}
+	if lo <= r.Head-n {
+		lo = r.Head - n + 1
+	}
+	var out []Point
+	for s := lo; s <= hi; s++ {
+		out = append(out, Point{T: s * r.Step, V: r.Vals[s%n]})
+	}
+	return out
+}
+
+type bucket struct {
+	Slot  int64
+	Sum   float64
+	Count int
+}
+
+func (b *bucket) add(slot int64, v float64) (flushSlot int64, avg float64, flushed bool) {
+	if b.Count > 0 && slot != b.Slot {
+		flushSlot, avg, flushed = b.Slot, b.Sum/float64(b.Count), true
+		b.Sum, b.Count = 0, 0
+	}
+	b.Slot = slot
+	b.Sum += v
+	b.Count++
+	return
+}
+
+func (b *bucket) take() (int64, float64, bool) {
+	if b.Count == 0 {
+		return 0, 0, false
+	}
+	s, a := b.Slot, b.Sum/float64(b.Count)
+	b.Sum, b.Count = 0, 0
+	return s, a, true
+}
+
+// Series aggregates samples into fine and coarse rings.
+type Series struct {
+	Fine, Coarse *Ring
+	FB, CB       bucket
+}
+
+func NewSeries() *Series {
+	return &Series{Fine: NewRing(FineStep, FineSlots), Coarse: NewRing(CoarseStep, CoarseSlots)}
+}
+
+// Add records a raw sample at unix time ts.
+func (s *Series) Add(ts int64, v float64) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return
+	}
+	if fs, avg, ok := s.FB.add(ts/FineStep, v); ok {
+		s.commitFine(fs, avg)
+	}
+}
+
+func (s *Series) commitFine(slot int64, avg float64) {
+	ts := slot * FineStep
+	s.Fine.Put(ts, float32(avg))
+	if cs, cavg, ok := s.CB.add(ts/CoarseStep, avg); ok {
+		s.Coarse.Put(cs*CoarseStep, float32(cavg))
+	}
+}
+
+// Tick flushes buckets whose period has ended by now.
+func (s *Series) Tick(now int64) {
+	if s.FB.Count > 0 && s.FB.Slot < now/FineStep {
+		if fs, avg, ok := s.FB.take(); ok {
+			s.commitFine(fs, avg)
+		}
+	}
+	if s.CB.Count > 0 && s.CB.Slot < now/CoarseStep {
+		if cs, avg, ok := s.CB.take(); ok {
+			s.Coarse.Put(cs*CoarseStep, float32(avg))
+		}
+	}
+}
+
+// Query picks the ring by span: <= 24h uses fine, otherwise coarse.
+func (s *Series) Query(from, to int64) []Point {
+	if to-from <= FineStep*FineSlots {
+		return s.Fine.Range(from, to)
+	}
+	return s.Coarse.Range(from, to)
+}
+
+func (s *Series) lastSlot() int64 {
+	h := s.Fine.Head * FineStep
+	if c := s.Coarse.Head * CoarseStep; c > h {
+		h = c
+	}
+	if f := s.FB.Slot * FineStep; f > h {
+		h = f
+	}
+	return h
+}
+
+// Store is a concurrency-safe set of named series.
+type Store struct {
+	mu sync.Mutex
+	M  map[string]*Series
+}
+
+func NewStore() *Store { return &Store{M: map[string]*Series{}} }
+
+func (st *Store) Add(key string, ts int64, v float64) {
+	st.mu.Lock()
+	s := st.M[key]
+	if s == nil {
+		s = NewSeries()
+		st.M[key] = s
+	}
+	s.Add(ts, v)
+	st.mu.Unlock()
+}
+
+func (st *Store) Query(key string, from, to int64) []Point {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if s := st.M[key]; s != nil {
+		return s.Query(from, to)
+	}
+	return nil
+}
+
+func (st *Store) Keys(prefix string) []string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var out []string
+	for k := range st.M {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Tick flushes all series and prunes those idle for more than 30 days.
+func (st *Store) Tick(now int64) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for k, s := range st.M {
+		s.Tick(now)
+		if now-s.lastSlot() > CoarseStep*CoarseSlots {
+			delete(st.M, k)
+		}
+	}
+}
+
+func (st *Store) DeletePrefix(prefix string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for k := range st.M {
+		if strings.HasPrefix(k, prefix) {
+			delete(st.M, k)
+		}
+	}
+}
+
+func (st *Store) Save(path string) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	tmp := path + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	zw := gzip.NewWriter(f)
+	if err := gob.NewEncoder(zw).Encode(st.M); err != nil {
+		f.Close()
+		return err
+	}
+	zw.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (st *Store) Load(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	m := map[string]*Series{}
+	if err := gob.NewDecoder(zr).Decode(&m); err != nil {
+		return err
+	}
+	st.mu.Lock()
+	st.M = m
+	st.mu.Unlock()
+	return nil
+}

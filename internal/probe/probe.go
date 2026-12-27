@@ -1,0 +1,259 @@
+// Package probe holds latency probes (TCP connect / ICMP echo), a rolling
+// loss window, and HTTP/TCP service checks, shared by server and agent.
+package probe
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
+)
+
+// TCPPing measures TCP connect time.
+func TCPPing(host string, port int, timeout time.Duration) (time.Duration, error) {
+	start := time.Now()
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(port)), timeout)
+	if err != nil {
+		return 0, err
+	}
+	d := time.Since(start)
+	c.Close()
+	return d, nil
+}
+
+var icmpSeq uint32
+var icmpMu sync.Mutex
+
+// ICMPPing sends one echo request. It tries an unprivileged datagram socket
+// first (needs net.ipv4.ping_group_range) and falls back to a raw socket (root).
+func ICMPPing(host string, timeout time.Duration) (time.Duration, error) {
+	ipa, err := net.ResolveIPAddr("ip", host)
+	if err != nil {
+		return 0, err
+	}
+	v6 := ipa.IP.To4() == nil
+	icmpMu.Lock()
+	icmpSeq++
+	seq := int(icmpSeq & 0xffff)
+	icmpMu.Unlock()
+	var typ icmp.Type = ipv4.ICMPTypeEcho
+	proto := 1
+	nets := []string{"udp4", "ip4:icmp"}
+	if v6 {
+		typ, proto, nets = ipv6.ICMPTypeEchoRequest, 58, []string{"udp6", "ip6:ipv6-icmp"}
+	}
+	var lastErr error
+	for _, nw := range nets {
+		conn, err := icmp.ListenPacket(nw, "")
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		d, err := icmpOnce(conn, nw, ipa, typ, proto, seq, timeout)
+		conn.Close()
+		return d, err
+	}
+	return 0, lastErr
+}
+
+func icmpOnce(conn *icmp.PacketConn, nw string, ipa *net.IPAddr, typ icmp.Type, proto, seq int, timeout time.Duration) (time.Duration, error) {
+	id := os.Getpid() & 0xffff
+	msg := icmp.Message{Type: typ, Body: &icmp.Echo{ID: id, Seq: seq, Data: []byte("liteprobe")}}
+	b, _ := msg.Marshal(nil)
+	var dst net.Addr = ipa
+	if strings.HasPrefix(nw, "udp") {
+		dst = &net.UDPAddr{IP: ipa.IP, Zone: ipa.Zone}
+	}
+	start := time.Now()
+	if _, err := conn.WriteTo(b, dst); err != nil {
+		return 0, err
+	}
+	deadline := start.Add(timeout)
+	conn.SetReadDeadline(deadline)
+	buf := make([]byte, 1500)
+	for {
+		n, _, err := conn.ReadFrom(buf)
+		if err != nil {
+			return 0, err
+		}
+		rm, err := icmp.ParseMessage(proto, buf[:n])
+		if err != nil {
+			continue
+		}
+		if e, ok := rm.Body.(*icmp.Echo); ok && e.Seq == seq && (rm.Type == ipv4.ICMPTypeEchoReply || rm.Type == ipv6.ICMPTypeEchoReply) {
+			return time.Since(start), nil
+		}
+		if time.Now().After(deadline) {
+			return 0, errors.New("timeout")
+		}
+	}
+}
+
+// Ping dispatches by method; icmp falls back to tcp if no socket permission.
+func Ping(method, host string, port int, timeout time.Duration) (time.Duration, error) {
+	if method == "icmp" {
+		d, err := ICMPPing(host, timeout)
+		if err == nil || port <= 0 || !isPerm(err) {
+			return d, err
+		}
+	}
+	if port <= 0 {
+		port = 80
+	}
+	return TCPPing(host, port, timeout)
+}
+
+func isPerm(err error) bool {
+	return errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "permission") || strings.Contains(err.Error(), "not permitted")
+}
+
+// Window keeps the last N probe outcomes for loss/avg computation.
+type Window struct {
+	mu   sync.Mutex
+	vals []float64 // ms, <0 = lost
+	pos  int
+	full bool
+	Last float64
+	Seq  uint64
+}
+
+func NewWindow(n int) *Window { return &Window{vals: make([]float64, n)} }
+
+func (w *Window) Add(ms float64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.vals[w.pos] = ms
+	w.pos = (w.pos + 1) % len(w.vals)
+	if w.pos == 0 {
+		w.full = true
+	}
+	w.Last = ms
+	w.Seq++
+}
+
+// Stats returns last ms, average of successes, loss percent, seq.
+func (w *Window) Stats() (last, avg, loss float64, seq uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := w.pos
+	if w.full {
+		n = len(w.vals)
+	}
+	if n == 0 {
+		return -1, -1, 0, 0
+	}
+	lost, sum, ok := 0, 0.0, 0
+	for i := 0; i < n; i++ {
+		if w.vals[i] < 0 {
+			lost++
+		} else {
+			sum += w.vals[i]
+			ok++
+		}
+	}
+	avg = -1
+	if ok > 0 {
+		avg = sum / float64(ok)
+	}
+	return w.Last, avg, float64(lost) * 100 / float64(n), w.Seq
+}
+
+// CheckResult is the outcome of a service check.
+type CheckResult struct {
+	OK         bool
+	Ms         float64
+	Code       int
+	Err        string
+	CertExpiry int64
+}
+
+// Check runs an HTTP(S) or TCP service check. For https targets and
+// tcp targets prefixed "tls://", the peer certificate expiry is returned.
+func Check(typ, target, keyword string, timeout time.Duration, insecure bool) CheckResult {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	switch typ {
+	case "tcp":
+		useTLS := strings.HasPrefix(target, "tls://")
+		addr := strings.TrimPrefix(target, "tls://")
+		start := time.Now()
+		var conn net.Conn
+		var err error
+		d := &net.Dialer{Timeout: timeout}
+		if useTLS {
+			host, _, _ := net.SplitHostPort(addr)
+			conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: host, InsecureSkipVerify: insecure})
+		} else {
+			conn, err = d.Dial("tcp", addr)
+		}
+		if err != nil {
+			return CheckResult{Err: shortErr(err)}
+		}
+		defer conn.Close()
+		r := CheckResult{OK: true, Ms: ms(time.Since(start))}
+		if tc, ok := conn.(*tls.Conn); ok {
+			r.CertExpiry = certExpiry(tc.ConnectionState())
+		}
+		return r
+	default:
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+		if err != nil {
+			return CheckResult{Err: shortErr(err)}
+		}
+		req.Header.Set("User-Agent", "LiteProbe-Monitor/1.0")
+		tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure}, DisableKeepAlives: true, Proxy: nil}
+		cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		start := time.Now()
+		resp, err := cl.Do(req)
+		if err != nil {
+			return CheckResult{Err: shortErr(err)}
+		}
+		defer resp.Body.Close()
+		r := CheckResult{Code: resp.StatusCode, Ms: ms(time.Since(start))}
+		if resp.TLS != nil {
+			r.CertExpiry = certExpiry(*resp.TLS)
+		}
+		r.OK = resp.StatusCode < 400
+		if !r.OK {
+			r.Err = resp.Status
+		}
+		if r.OK && keyword != "" {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if !strings.Contains(string(body), keyword) {
+				r.OK, r.Err = false, "关键字未找到"
+			}
+		}
+		return r
+	}
+}
+
+func certExpiry(st tls.ConnectionState) int64 {
+	if len(st.PeerCertificates) > 0 {
+		return st.PeerCertificates[0].NotAfter.Unix()
+	}
+	return 0
+}
+
+func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+func shortErr(err error) string {
+	s := err.Error()
+	if len(s) > 160 {
+		s = s[:160]
+	}
+	return s
+}
