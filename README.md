@@ -1,3 +1,115 @@
-# LiteProbe
+# LiteProbe 轻量服务器探针
 
-轻量自托管服务器探针（开发中）。
+一个二进制、一个数据目录的自托管服务器探针。Go 编写，静态编译（`CGO_ENABLED=0`），服务端与 Agent 是同一个文件的两个子命令，前端用 `go:embed` 内嵌（纯 HTML/CSS/原生 JS，无构建步骤）。
+
+![license](https://img.shields.io/badge/license-MIT-blue)
+
+## 特性
+
+- **三网延迟**：首页每个节点显示 电信 / 联通 / 移动 的延迟、丢包率（近 100 次）和迷你走势图，颜色分级；测速目标在后台统一配置、**实时下发，无需重启 Agent**，也可单节点覆盖。
+- **实时状态**：在线状态、国旗、系统、在线时长、CPU、内存、硬盘、网速、本月流量、负载，2 秒刷新；卡片 / 表格两种视图，手机适配。
+- **历史图表**：24 小时 1 分钟粒度 + 30 天 15 分钟粒度（三网延迟/丢包、CPU、内存、硬盘、网速、负载），节点详情页手写 canvas 图表，自动清理。
+- **告警**：Telegram 机器人 + 通用 Webhook。离线/恢复、CPU/内存/硬盘超阈值持续 N 分钟、三网丢包/延迟超阈值、月流量将满、续费将到期、服务监控故障、SSL 证书将过期；单节点静音、持续告警冷却去重、一键测试发送。
+- **月流量统计**：每节点设置重置日、配额（GB）、计量方式（入/出/取大/合计）；服务端持久化累计，Agent 重启、主机重启（计数器归零）都不丢。
+- **到期与价格**：续费日、价格、币种、周期、配置标签，首页显示剩余天数，到期前提醒。
+- **服务监控**：HTTP(S) / TCP（含 `tls://` 证书检查），可由服务端或指定 Agent 执行，记录状态与延迟历史。
+- **分组与隐藏**：节点分组，首页分组筛选；节点可隐藏（仅登录后可见）；公开页面和 API 从不暴露 IP。
+- **自动注册**：每个分组一条注册命令，批量安装的 Agent 自动注册（以主机名命名，可后改）；自动识别国家旗帜与 IPv4/IPv6 可用性。
+- **Agent 自更新**：服务端升级后，Agent 自动从面板下载新版本、校验 SHA-256 并替换自身（全局/单节点可关）。
+- **容器友好**：Docker 镜像与 compose；容器/LXC 内自动感知 cgroup 内存与 CPU 限制，也可挂载宿主 `/proc` 采集宿主机数据。
+- **节点互 ping / 自定义目标延迟任务**，结果图表化；**按需路由追踪**（内置 ICMP traceroute，回落系统 traceroute/mtr），仅管理员可用，**不提供任意命令执行**。
+- **公开只读 JSON API**（可选 token，见 [docs/API.md](docs/API.md)）、深色主题（跟随系统 + 手动切换）、PWA（可添加到手机主屏）。
+
+不做：网页终端、远程执行命令、文件管理、插件/主题市场、多数据库、OAuth。
+
+## 快速开始
+
+### 1. 安装服务端
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wdjiangdev/liteprobe/main/install.sh | bash -s -- server --password '你的后台密码'
+```
+
+- 默认监听 `127.0.0.1:8090`（`--listen 0.0.0.0:8090` 或 `--port 8090` 可改），安装到 `/opt/liteprobe`，systemd 服务名 `liteprobe`。
+- 不传 `--password` 时首次安装会随机生成并只显示一次。
+- 建议用 Nginx / Caddy / Cloudflare Tunnel 反代成 https 域名（WebSocket 路径 `/ws/agent` 与网页同端口，Cloudflare Tunnel 可直接用），然后在 **后台 → 设置** 填写「公开访问地址」。
+- GitHub 访问慢可设置 `LP_GITHUB_MIRROR=https://你的加速前缀/`。
+
+升级：`bash install.sh upgrade-server [--version v0.1.0]`；卸载：`bash install.sh uninstall-server`。
+
+### 2. 添加节点并安装 Agent
+
+后台 **节点 → 添加节点 → 安装命令**，复制后在被监控服务器上以 root 执行：
+
+```bash
+curl -fsSL https://probe.example.com/install.sh | bash -s -- agent --server https://probe.example.com --token 节点TOKEN
+```
+
+- 批量安装：**分组** 页面的注册命令（token 为分组注册 token），所有机器用同一条命令，自动注册。
+- Agent 二进制优先从 GitHub Releases 下载，失败时从面板自身 `/download/agent-linux-{amd64,arm64}` 下载（`--from server` 可强制从面板下载）。
+- 安装到 `/opt/liteprobe-agent`，服务名 `liteprobe-agent`，同一台机器可同时运行服务端和 Agent，也可与其他探针 Agent 共存。
+- `--no-update` 禁止自更新。卸载：`curl -fsSL https://probe.example.com/install.sh | bash -s -- uninstall-agent`。
+
+### Docker
+
+```bash
+# 服务端
+docker run -d --name liteprobe --restart=always -p 127.0.0.1:8090:8090 -v $PWD/data:/data \
+  -e LP_ADMIN_PASSWORD='你的后台密码' ghcr.io/wdjiangdev/liteprobe:latest
+# Agent（采集宿主机）
+docker run -d --name liteprobe-agent --restart=always --net=host --pid=host \
+  -v /proc:/host/proc:ro -v /:/host/root:ro -v $PWD/agent:/agent \
+  -e LP_SERVER=https://probe.example.com -e LP_TOKEN=TOKEN \
+  -e LP_PROC=/host/proc -e LP_ROOT=/host/root -e LP_CONFIG=/agent/agent.json \
+  ghcr.io/wdjiangdev/liteprobe:latest agent
+```
+
+也可以用仓库里的 [docker-compose.yml](docker-compose.yml)。不挂载宿主 `/proc` 时，Agent 会按容器的 cgroup 限制显示 CPU 和内存。
+
+## 三网测速说明
+
+- 默认目标（来自 ServerStatus-Rust 的公共测速点，广东电信/联通/移动 IPv4，TCP 80 端口）：
+  - 电信 `gd-ct-v4.ip.zstaticcdn.com:80`
+  - 联通 `gd-cu-v4.ip.zstaticcdn.com:80`
+  - 移动 `gd-cm-v4.ip.zstaticcdn.com:80`
+- 默认方式为 **TCP 建连测时**（不需要 root、不受 ICMP 屏蔽影响），每 3 秒一次，丢包率按最近 100 次计算。
+- 可在 **后台 → 三网目标** 改为任意 `host:port` 或 ICMP（ICMP 需要 root 或 `net.ipv4.ping_group_range` 权限，无权限时自动回退 TCP）。修改后实时下发到所有 Agent；单个节点可在「编辑节点」里单独覆盖。
+
+## 国家识别
+
+Agent 启动后通过 `api.ipify.org` / `icanhazip.com` 检测自身公网 IPv4、IPv6（据此显示 IPv4/IPv6 标记），服务端再用免费的 `ip-api.com`（回落 `ipinfo.io`）查询国家代码显示旗帜，结果缓存在数据文件中，IP 变化时才重新查询。可在 **后台 → 设置** 关闭，或在节点上手动填写国家代码。IP 只在后台可见。
+
+## 数据与存储
+
+- `data/data.json`：配置、节点、分组、监控、流量累计（单个 JSON 文件，每分钟及退出时保存）。
+- `data/history.gob`：历史曲线（内存环形缓冲：每个指标 1440 个 1 分钟点 + 2880 个 15 分钟点，每 5 分钟落盘，删除节点或 30 天无数据自动清理）。
+- 资源占用：服务端二进制约 7 MB；Agent 常驻内存约 10 MB 左右。
+
+## 安全
+
+- 后台密码 bcrypt 哈希存储；会话为 HMAC 签名 Cookie（HttpOnly、SameSite=Strict，修改密码后旧会话失效）；登录失败限速；后台写接口需自定义请求头防 CSRF。
+- 重置密码：`systemctl stop liteprobe && /opt/liteprobe/liteprobe passwd --data /opt/liteprobe/data --password 新密码 && systemctl start liteprobe`。
+- 路由追踪只接受域名/IP，参数固定、不经过 shell，不提供任何远程执行命令的能力。
+
+## 开发
+
+```bash
+go test ./...
+./build.sh v0.1.0          # 交叉编译到 dist/
+go run . server --data ./data --password devpass123
+go run . agent --server http://127.0.0.1:8090 --token <token>
+```
+
+协议：Agent 通过 `/ws/agent` WebSocket 连接，JSON 信封 `{"t": 类型, "d": 数据}`，定义见 [internal/proto/proto.go](internal/proto/proto.go)。
+
+## 致谢
+
+LiteProbe 参考了以下优秀项目的思路（未复制其代码）：
+
+- [cppla/ServerStatus](https://github.com/cppla/ServerStatus)（MIT）— 三网 TCP 测速与丢包窗口、首页三网列
+- [zdz/ServerStatus-Rust](https://github.com/zdz/ServerStatus-Rust)（Apache-2.0）— 默认三网测速点、HTTP/WebSocket 上报可走 CF、one-touch 安装
+- [komari-monitor/komari](https://github.com/komari-monitor/komari) 与 [komari-agent](https://github.com/komari-monitor/komari-agent)（MIT）— 服务端下发探测任务、Go 单文件 Agent + WebSocket
+
+## 许可
+
+[MIT](LICENSE)

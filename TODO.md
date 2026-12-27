@@ -5,7 +5,7 @@
 ## MVP
 - [x] 通信协议（WebSocket `/ws/agent`，JSON 信封）
 - [x] 探测基础：TCP 建连测时 / ICMP（无权限回退 TCP）/ 丢包滑动窗口（100 次）
-- [ ] 单二进制 `server` / `agent` 子命令，CGO_ENABLED=0，linux amd64 + arm64
+- [x] 单二进制 `server` / `agent` 子命令，CGO_ENABLED=0，linux amd64 + arm64
 - [x] 服务端：go:embed 内嵌前端（纯 HTML/CSS/原生 JS）、单 JSON 文件存储、默认 127.0.0.1:8090
 - [x] 首页（公开只读）：在线状态、国旗/名称、系统、在线时长、CPU、内存、硬盘、网速、总流量、负载
 - [x] 首页三网延迟列（电信/联通/移动）：ms + 丢包率、颜色分级、迷你走势图；2 秒刷新；手机适配
@@ -15,7 +15,7 @@
 - [x] Agent：/proc 采集、1–2 秒上报、断线指数退避重连、三网 TCP ping
 - [x] 安装脚本 install.sh：server / agent / uninstall，systemd；Agent 可从服务端自身下载二进制
 - [x] 单元测试 + 本地端到端（1 服务端 + 2 Agent、改目标后生效）
-- [ ] README（中文）、CHANGELOG、MIT 许可与致谢
+- [x] README（中文）、CHANGELOG、MIT 许可与致谢
 - [ ] GitHub Release v0.1.0（附二进制）
 
 ## 二期
@@ -33,13 +33,13 @@
 - [ ] 8. Agent 自更新（服务端提供新版本，校验后替换自身，可开关）；Docker 镜像/compose；容器/LXC 内准确采集（cgroup 感知、可挂载宿主 /proc）
   - [x] 自更新（SHA-256 校验、原子替换、全局/单节点开关）
   - [x] cgroup v1/v2 感知、--proc/--root 宿主挂载
-  - [ ] Dockerfile / docker-compose
+  - [x] Dockerfile / docker-compose
 
 ## 三期
 - [x] 9. 节点互 ping / 自定义目标延迟任务（后台定义、图表）；按需路由追踪（内置 ICMP traceroute，回落系统 traceroute），仅管理员，不执行任意命令
 - [ ] 10. 公开只读 JSON API（文档、可选 token）、深色主题（跟随系统 + 切换）、PWA（manifest + service worker）
   - [x] /api/v1 只读接口 + 可选 token、深色主题、PWA
-  - [ ] API 文档
+  - [x] API 文档
 
 ## 明确不做
 - 网页终端
