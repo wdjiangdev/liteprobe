@@ -84,6 +84,7 @@ func (s *Server) routes() http.Handler {
 	a("GET /api/admin/data/stats", s.handleDataStats)
 	a("POST /api/admin/data/cleanup", s.handleDataCleanup)
 	a("POST /api/admin/nodes/batch", s.handleNodeBatch)
+	a("POST /api/admin/order", s.handleOrder)
 
 	sub, _ := fs.Sub(s.opt.Web, "web")
 	files := http.FileServer(http.FS(sub))
@@ -304,8 +305,19 @@ func (s *Server) publicState(admin bool) State {
 	for _, g := range groups {
 		st.Groups = append(st.Groups, GroupView{g.ID, g.Name})
 	}
+	// default order: groups by their manual order, then nodes by theirs
+	grank := map[string]int{}
+	for i, g := range groups {
+		grank[g.ID] = i
+	}
 	nodes := append([]*Node(nil), s.store.D.Nodes...)
-	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].Sort < nodes[j].Sort })
+	sort.SliceStable(nodes, func(i, j int) bool {
+		gi, gj := grank[nodes[i].GroupID], grank[nodes[j].GroupID]
+		if gi != gj {
+			return gi < gj
+		}
+		return nodes[i].Sort < nodes[j].Sort
+	})
 	names := map[string]string{}
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -468,6 +468,7 @@ var adminActions = map[string]string{
 	"/api/admin/restore": "backup_restore", "/api/admin/backups": "backup_local", "/api/admin/komari/import": "komari_import",
 	"/api/admin/sessions/revoke": "session_revoke", "/api/admin/totp/enable": "totp_enable", "/api/admin/totp/disable": "totp_disable",
 	"/api/admin/share": "share_create", "/api/admin/share/delete": "share_delete", "/api/admin/data/cleanup": "data_cleanup",
+	"/api/admin/order": "order_save",
 }
 
 // auditDetail extracts a short description from a JSON request body.
@@ -493,6 +494,11 @@ func auditDetail(path string, body []byte) string {
 		}
 		sort.Strings(keys)
 		parts = append(parts, "keys="+strings.Join(keys, ","))
+	}
+	for _, k := range []string{"groups", "nodes"} {
+		if l, ok := m[k].([]any); ok && path == "/api/admin/order" {
+			parts = append(parts, k+"="+strconv.Itoa(len(l)))
+		}
 	}
 	if items, ok := m["items"].([]any); ok {
 		parts = append(parts, "items="+strconv.Itoa(len(items)))

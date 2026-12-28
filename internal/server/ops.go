@@ -153,6 +153,73 @@ func (s *Server) handleNodeBatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "count": n})
 }
 
+// ---------- manual ordering ----------
+
+// applyOrder renumbers items listed in ids 0..n-1 in that order; items not
+// listed keep their relative order after them. Unknown and repeated ids are ignored.
+func applyOrder[T any](items []T, id func(T) string, set func(T, int), sortOf func(T) int, ids []string) int {
+	pos := map[string]int{}
+	for _, x := range ids {
+		if _, dup := pos[x]; !dup {
+			pos[x] = len(pos)
+		}
+	}
+	listed := make([]T, len(ids))
+	used := make([]bool, len(ids))
+	var rest []T
+	n := 0
+	for _, it := range items {
+		if p, ok := pos[id(it)]; ok && p < len(listed) && !used[p] {
+			listed[p], used[p] = it, true
+			n++
+		} else {
+			rest = append(rest, it)
+		}
+	}
+	sort.SliceStable(rest, func(i, j int) bool { return sortOf(rest[i]) < sortOf(rest[j]) })
+	i := 0
+	for p, it := range listed {
+		if used[p] {
+			set(it, i)
+			i++
+		}
+	}
+	for _, it := range rest {
+		set(it, i)
+		i++
+	}
+	return n
+}
+
+// handleOrder saves the manual order: {"groups":[ids…],"nodes":[ids…]}.
+// Either list may be omitted. The homepage default order is groups by group
+// sort, then nodes by node sort.
+func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Groups []string `json:"groups"`
+		Nodes  []string `json:"nodes"`
+	}
+	if err := decode(r, &req); err != nil || (req.Groups == nil && req.Nodes == nil) {
+		httpErr(w, 400, "缺少排序数据")
+		return
+	}
+	if len(req.Groups) > 10000 || len(req.Nodes) > 100000 {
+		httpErr(w, 400, "数据过多")
+		return
+	}
+	s.store.mu.Lock()
+	ng, nn := 0, 0
+	if req.Groups != nil {
+		ng = applyOrder(s.store.D.Groups, func(g *Group) string { return g.ID }, func(g *Group, i int) { g.Sort = i }, func(g *Group) int { return g.Sort }, req.Groups)
+	}
+	if req.Nodes != nil {
+		nn = applyOrder(s.store.D.Nodes, func(n *Node) string { return n.ID }, func(n *Node, i int) { n.Sort = i }, func(n *Node) int { return n.Sort }, req.Nodes)
+	}
+	s.store.mu.Unlock()
+	s.store.Save()
+	writeJSON(w, map[string]any{"ok": true, "groups": ng, "nodes": nn})
+}
+
 // ExportNode is one row of a node export (no agent token, no claim IPs).
 type ExportNode struct {
 	Name         string  `json:"name"`

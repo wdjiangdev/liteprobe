@@ -420,3 +420,61 @@ func TestTOTPQRCode(t *testing.T) {
 		t.Fatal("finder pattern not where expected (QR not scaled)")
 	}
 }
+
+func TestManualOrder(t *testing.T) {
+	s, ts := newTestServer(t)
+	s.store.mu.Lock()
+	s.store.D.Groups = append(s.store.D.Groups, &Group{ID: "g2", Name: "二组", Sort: 1})
+	for i, id := range []string{"a", "b", "c", "d"} {
+		g := "default"
+		if id == "d" {
+			g = "g2"
+		}
+		s.store.D.Nodes = append(s.store.D.Nodes, &Node{ID: id, Name: "node-" + id, Token: "t" + id, GroupID: g, Sort: i, Info: NodeInfo{LastSeen: 1}})
+	}
+	s.store.mu.Unlock()
+	// CSRF: no X-LP header → refused
+	ck := adminLogin(t, ts)
+	req, _ := http.NewRequest("POST", ts.URL+"/api/admin/order", strings.NewReader(`{"nodes":["c","a"]}`))
+	req.AddCookie(ck)
+	if r, _ := http.DefaultClient.Do(req); r.StatusCode != 403 {
+		t.Fatalf("order without CSRF header: %d", r.StatusCode)
+	}
+	anon := &client{t: t, ts: ts}
+	if st, _ := anon.do("POST", "/api/admin/order", map[string]any{"nodes": []string{"c"}}); st != 401 {
+		t.Fatal("order without login")
+	}
+	adm, _, _ := login(t, ts, "Desktop", "secret-pass", "")
+	// partial list + unknown + duplicate ids; group order swapped
+	st, m := adm.do("POST", "/api/admin/order", map[string]any{"groups": []string{"g2", "default"}, "nodes": []string{"c", "zzz", "a", "c"}})
+	if st != 200 || m["nodes"].(float64) != 2 || m["groups"].(float64) != 2 {
+		t.Fatalf("order: %d %v", st, m)
+	}
+	want := map[string]int{"c": 0, "a": 1, "b": 2, "d": 3}
+	for id, w := range want {
+		if got := s.store.node(id).Sort; got != w {
+			t.Errorf("%s sort %d want %d", id, got, w)
+		}
+	}
+	if s.store.group("g2").Sort != 0 || s.store.group("default").Sort != 1 {
+		t.Fatal("group order not saved")
+	}
+	// homepage default order: groups first (g2 → d), then node sort (c, a, b)
+	var state State
+	_, m = adm.do("GET", "/api/state", nil)
+	b, _ := json.Marshal(m)
+	json.Unmarshal(b, &state)
+	var ids []string
+	for _, n := range state.Nodes {
+		ids = append(ids, n.ID)
+	}
+	if strings.Join(ids, ",") != "d,c,a,b" {
+		t.Fatalf("homepage order %v", ids)
+	}
+	if e := s.readAudit("order_save", "", 0, 0); len(e) != 1 || !strings.Contains(e[0].Detail, "nodes=4") {
+		t.Fatalf("order not audited: %+v", e)
+	}
+	if st, _ := adm.do("POST", "/api/admin/order", map[string]any{}); st != 400 {
+		t.Fatal("empty order accepted")
+	}
+}
