@@ -111,6 +111,11 @@ LiteProbe 参考了以下优秀项目的思路（未复制其代码）：
 - [zdz/ServerStatus-Rust](https://github.com/zdz/ServerStatus-Rust)（Apache-2.0）— 默认三网测速点、HTTP/WebSocket 上报可走 CF、one-touch 安装
 - [komari-monitor/komari](https://github.com/komari-monitor/komari) 与 [komari-agent](https://github.com/komari-monitor/komari-agent)（MIT）— 服务端下发探测任务、Go 单文件 Agent + WebSocket
 
+内置素材：
+
+- 国旗图片来自 [Twemoji](https://github.com/jdecked/twemoji)（图形 CC-BY 4.0，© Twitter, Inc 及贡献者），坐标做了取整压缩
+- 操作系统图标路径来自 [Simple Icons](https://github.com/simple-icons/simple-icons)（CC0 1.0）；各商标归其所有者
+
 ## 许可
 
 [MIT](LICENSE)
