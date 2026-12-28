@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # LiteProbe 一键安装脚本
 #   服务端: curl -fsSL https://raw.githubusercontent.com/wdjiangdev/liteprobe/main/install.sh | bash -s -- server --password 'xxx' [--listen 127.0.0.1:8090]
-#   Agent : curl -fsSL https://你的面板/install.sh | bash -s -- agent --server https://你的面板 --token TOKEN
+#   Agent : curl -fsSL https://你的面板/install.sh | bash -s -- agent --server https://你的面板 --token TOKEN [--name 名称]
 #   卸载  : bash install.sh uninstall-agent | uninstall-server
 #   升级  : bash install.sh upgrade-server [--version v0.1.0]
 set -euo pipefail
@@ -46,7 +46,7 @@ check_bin() { chmod +x "$1"; "$1" version >/dev/null 2>&1; }
 
 MODE="${1:-}"; shift || true
 LISTEN="127.0.0.1:8090"; PASSWORD="${LP_ADMIN_PASSWORD:-}"; VERSION="$DEFAULT_VERSION"
-SERVER=""; TOKEN=""; NO_UPDATE=0; FROM=""
+SERVER=""; TOKEN=""; NO_UPDATE=0; FROM=""; NAME=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --listen) LISTEN="$2"; shift 2 ;;
@@ -55,6 +55,7 @@ while [ $# -gt 0 ]; do
     --version) VERSION="$2"; shift 2 ;;
     --server) SERVER="${2%/}"; shift 2 ;;
     --token) TOKEN="$2"; shift 2 ;;
+    --name) NAME="$2"; shift 2 ;;     # 注册时的节点名；也用于按名称认领「待接入」节点
     --no-update) NO_UPDATE=1; shift ;;
     --from) FROM="$2"; shift 2 ;;   # github | server
     *) die "未知参数: $1" ;;
@@ -109,6 +110,7 @@ EOF
 
 install_agent() {
   [ -n "$SERVER" ] && [ -n "$TOKEN" ] || die "需要 --server 和 --token"
+  case "$NAME" in *[\"\\%\$\`]*) die "--name 不能包含引号、反斜杠、% \$ 或反引号" ;; esac
   mkdir -p "$AGENT_DIR"
   local tmp; tmp="$(mktemp)"
   local ok=""
@@ -127,6 +129,8 @@ install_agent() {
   rm -f "$AGENT_DIR/agent.json"   # 新 token 生效（自动注册的节点 token 会重新写入）
   local extra=""
   [ "$NO_UPDATE" = "1" ] && extra=" --no-update"
+  local name_line=""
+  [ -n "$NAME" ] && name_line="Environment=\"LP_NAME=$NAME\""
   cat >/etc/systemd/system/liteprobe-agent.service <<EOF
 [Unit]
 Description=LiteProbe agent
@@ -135,6 +139,7 @@ Wants=network-online.target
 
 [Service]
 Environment=LP_TOKEN=$TOKEN
+$name_line
 ExecStart=$AGENT_DIR/liteprobe agent --server $SERVER --config $AGENT_DIR/agent.json$extra
 Restart=always
 RestartSec=5
