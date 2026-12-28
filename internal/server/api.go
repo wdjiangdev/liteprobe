@@ -218,6 +218,7 @@ type NodeView struct {
 	Price        float64       `json:"price,omitempty"`
 	Currency     string        `json:"currency,omitempty"`
 	Cycle        string        `json:"cycle,omitempty"`
+	RemainValue  *float64      `json:"remain_value,omitempty"`
 	Labels       string        `json:"labels,omitempty"`
 	Tags         []TagView     `json:"tags,omitempty"`
 	PublicRemark string        `json:"public_remark,omitempty"`
@@ -301,6 +302,9 @@ func (s *Server) publicState(admin bool) State {
 			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark}
 		if d := s.daysLeft(n.Expire, now); d != -9999 {
 			v.DaysLeft = &d
+			if rv, ok := RemainValue(n.Price, n.Cycle, d); ok {
+				v.RemainValue = &rv
+			}
 		}
 		rt := s.rt[n.ID]
 		for _, t := range s.store.netsFor(n) {
@@ -688,7 +692,7 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 	if req.ResetDay < 1 || req.ResetDay > 31 {
 		req.ResetDay = 1
 	}
-	n.ResetDay, n.QuotaGB, n.Expire, n.Price, n.Currency, n.Cycle, n.Labels = req.ResetDay, req.QuotaGB, req.Expire, req.Price, req.Currency, req.Cycle, req.Labels
+	n.ResetDay, n.QuotaGB, n.Expire, n.Price, n.Currency, n.Cycle, n.Labels = req.ResetDay, req.QuotaGB, req.Expire, req.Price, req.Currency, NormCycle(req.Cycle), req.Labels
 	n.Tags, n.PublicRemark, n.Remark = clip(req.Tags, 300), clip(req.PublicRemark, 300), clip(req.Remark, 2000)
 	switch req.Mode {
 	case "in", "out", "max", "sum":

@@ -211,15 +211,7 @@ func (s *Server) nodeOnline(id string) bool {
 }
 
 func (s *Server) daysLeft(expire string, now time.Time) int {
-	if expire == "" {
-		return -9999
-	}
-	t, err := time.ParseInLocation("2006-01-02", expire, s.loc)
-	if err != nil {
-		return -9999
-	}
-	today := time.Date(now.In(s.loc).Year(), now.In(s.loc).Month(), now.In(s.loc).Day(), 0, 0, 0, 0, s.loc)
-	return int(t.Sub(today).Hours() / 24)
+	return daysLeftAt(expire, now, s.loc)
 }
 
 func (s *Server) evalAlerts(now time.Time) {
