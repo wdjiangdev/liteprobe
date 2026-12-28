@@ -85,3 +85,5 @@
 - `GET /api/state` — 首页数据（节点 + 服务 + 延迟任务），登录后包含隐藏节点；待接入节点只在后台接口里
 - `GET /api/history?node=ID&range=24h`、`/api/svc_history?id=ID`、`/api/ping_history?task=ID`
 - 后台接口 `/api/admin/*` 需登录 Cookie + 请求头 `X-LP: 1`
+
+> 私有站点模式下，`/api/v1/*` 需要设置 API Token 并携带；`/api/state`、`/api/history` 等前端接口需要登录或分享链接。
