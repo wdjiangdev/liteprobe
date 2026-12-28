@@ -2,7 +2,7 @@
 
 所有接口均为 `GET`，返回 JSON，允许跨域（`Access-Control-Allow-Origin: *`）。
 
-- 不包含任何 IP 地址，不包含「隐藏」节点。
+- 不包含任何 IP 地址，不包含「隐藏」节点和「待接入」（导入后尚未有 Agent 连上）节点。
 - 后台「设置 → 公开 API Token」留空时无需鉴权；填写后需携带 `?token=xxx` 或请求头 `Authorization: Bearer xxx`，否则返回 `401`。
 
 ## `GET /api/v1/nodes`
@@ -82,6 +82,6 @@
 
 ## 其他（前端使用，非稳定接口）
 
-- `GET /api/state` — 首页数据（节点 + 服务 + 延迟任务），登录后包含隐藏节点
+- `GET /api/state` — 首页数据（节点 + 服务 + 延迟任务），登录后包含隐藏节点；待接入节点只在后台接口里
 - `GET /api/history?node=ID&range=24h`、`/api/svc_history?id=ID`、`/api/ping_history?task=ID`
 - 后台接口 `/api/admin/*` 需登录 Cookie + 请求头 `X-LP: 1`
