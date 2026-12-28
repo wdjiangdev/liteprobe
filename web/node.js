@@ -23,11 +23,8 @@ function renderRanges() {
 function tile(label, big, sub, p) {
   return `<div class="nst"><div class="ovh">${label}</div><div class="ovv">${big}</div>${p != null ? `<div class="bar thin"><i class="${barCls(p)}" style="width:${Math.min(p, 100).toFixed(1)}%"></i></div>` : ''}<div class="ovs">${sub}</div></div>`;
 }
-function priceText(n) {
-  if (!n.price) return '-';
-  const c = n.cycle ? ' / ' + esc(n.cycle) : '';
-  return n.price < 0 ? '免费' + c : `${esc(CUR[n.currency] || n.currency || '')}${n.price}${c}`;
-}
+function priceText(n) { return esc(priceStr(n)) || '-'; }
+const dayMs = 86400000;
 function renderInfo() {
   const n = node, r = n.report || {}, on = n.online, oi = osInfo(n.os);
   document.title = n.name + ' - ' + state.title; $('#site').textContent = state.title; $('#ver').textContent = 'v' + state.version;
@@ -36,7 +33,7 @@ function renderInfo() {
   const hero = `<div class="hero-l">${flag(n.country)}<div class="hero-t"><h2 title="${esc(n.name)}">${esc(n.name)}</h2>
       <div class="hero-s"><span class="stxt ${on ? 'ok' : 'bad'}"><span class="sdot ${on ? '' : 'off'}"></span>${on ? '在线' : '离线'}</span>
       <span class="mono">${on ? '已运行 ' + fmtUptimeLong(r.uptime) : '最后在线 ' + fmtAgo(n.last_seen)}</span>${tags ? `<span class="htags">${tags}</span>` : ''}</div></div></div>
-    <div class="hero-r"><div><span>最后上报</span><b class="mono">${n.last_seen ? new Date(n.last_seen * 1000).toLocaleString('zh-CN', { hour12: false }) : '-'}</b></div><div><span>Agent</span><b class="mono">v${esc(n.version || '-')}</b></div></div>`;
+    <div class="hero-r">${on && (n.nets || []).length ? `<div class="hlat"><span>当前延迟</span><b class="mono">${n.nets.map(x => `${esc(x.name)} <i class="${x.ms < 0 ? 'bad' : latLvl(x.ms)}">${x.ms < 0 ? '超时' : Math.round(x.ms)}</i>`).join(' · ')}</b></div>` : ''}<div><span>最后上报</span><b class="mono">${n.last_seen ? new Date(n.last_seen * 1000).toLocaleString('zh-CN', { hour12: false }) : '-'}</b></div><div><span>Agent</span><b class="mono">v${esc(n.version || '-')}</b></div></div>`;
   const heroEl = $('#hero');
   heroEl.classList.toggle('offline', !on);
   if (heroEl._h !== hero) { heroEl.innerHTML = hero; heroEl._h = hero; }
@@ -50,6 +47,7 @@ function renderInfo() {
     tile('负载', `${(+r.load1 || 0).toFixed(2)}`, `${(+r.load5 || 0).toFixed(2)} · ${(+r.load15 || 0).toFixed(2)}（5/15 分）`),
   ].join('');
   const reset = new Date(n.traffic_reset * 1000);
+  const ei = expireInfo(n), resetDays = Math.max(0, Math.ceil((reset - Date.now()) / dayMs));
   const modes = { in: '仅入站', out: '仅出站', max: '取大', sum: '入+出' };
   const kv = (k, v, cls = '') => `<div class="kvc ${cls}"><span>${k}</span><b>${v}</b></div>`;
   const yes = (b, t) => `<span class="${b ? 'ok' : 'muted'}">${t} ${b ? '✓' : '✗'}</span>`;
@@ -62,7 +60,9 @@ function renderInfo() {
     sect('网络', [kv('协议栈', yes(n.has_ipv4, 'IPv4') + '　' + yes(n.has_ipv6, 'IPv6')), kv('连接', `<span class="mono">${on ? `TCP ${r.tcp} · UDP ${r.udp}` : '-'}</span>`), kv('进程', `<span class="mono">${on ? r.procs : '-'}</span>`),
       kv('开机以来', `<span class="mono">${on ? `↑ ${B(r.net_out_total)} ↓ ${B(r.net_in_total)}` : '-'}</span>`),
       kv('本月流量', `<span class="mono">↑ ${B(n.traffic_out)} ↓ ${B(n.traffic_in)}</span> · 计 <span class="mono">${B(n.traffic_used)}${n.traffic_quota ? ' / ' + B(n.traffic_quota, 0) : ''}</span>（${modes[n.traffic_mode] || '-'}，${reset.toLocaleDateString('zh-CN')} 重置）`, 'wide')]),
-    sect('账单', [kv('价格', `<span class="mono">${priceText(n)}</span>`), kv('到期', n.expire ? `<span class="mono">${esc(n.expire)}</span>（${n.days_left < 0 ? `<span class="bad">已过期 ${-n.days_left} 天</span>` : `剩 <span class="${n.days_left <= 7 ? 'warn' : ''}">${n.days_left}</span> 天`}）` : '-'),
+    sect('费用', [kv('续费', `<span class="mono">${priceText(n)}</span>`), kv('到期', n.expire ? `<span class="mono">${esc(n.expire)}</span> · <span class="${ei.c}">${ei.t}</span>` : ei.t || '-'),
+      ...(n.remain_value != null ? [kv('剩余价值', `<span class="mono">${esc(moneyStr(n, n.remain_value))}</span><span class="muted">（按剩余 ${Math.max(0, n.days_left)} 天折算）</span>`)] : []),
+      kv('流量重置', `<span class="mono">${reset.toLocaleDateString('zh-CN')}</span> · 剩 ${resetDays} 天`),
       ...(n.labels ? [kv('配置', esc(n.labels))] : []), ...(n.public_remark ? [kv('备注', esc(n.public_remark), 'wide')] : [])]),
   ].join('');
 }
@@ -123,6 +123,7 @@ function rangeTraffic(h) { // 网速积分得到区间流量
 function renderCharts() {
   if (!node) return;
   const h = range === 'live' ? liveHist() : hist;
+  renderAvail(range === 'live' ? null : h);
   $('#rnote').textContent = range === 'live' ? `实时 · 每 2 秒 · 已收集 ${live.length} 点` : h ? `${h.step >= 900 ? '15 分钟' : '1 分钟'}一个点` : '';
   renderLat(h);
   const box = $('#charts');
@@ -140,6 +141,28 @@ function renderCharts() {
     const ser = d.s.map(s => ({ ...s, vals: th.series[s.k] || [] })).filter((s, j) => j === 0 || hasData(s.vals));
     drawChart(cv, th.times, ser, { unit: d.unit, max: d.max, fmt: d.fmt });
   });
+}
+
+// 在线率：按上报是否有数据切成 60 格（首次有数据之前的格子算「无数据」，不计入）
+function renderAvail(h) {
+  const box = $('#availCard'), v = h && h.series.cpu;
+  if (!v || !v.length) { box.hidden = true; return; }
+  const first = v.findIndex(x => x != null);
+  if (first < 0) { box.hidden = true; return; }
+  const N = 60, n = v.length, per = n / N;
+  let up = 0, tot = 0, cells = '';
+  for (let b = 0; b < N; b++) {
+    const a = Math.floor(b * per), z = Math.max(a + 1, Math.floor((b + 1) * per));
+    let u = 0, t = 0;
+    for (let i = a; i < z && i < n; i++) { if (i < first) continue; t++; if (v[i] != null) u++; }
+    up += u; tot += t;
+    const f = t ? u / t : null;
+    const t0 = h.times[a], t1 = h.times[Math.min(n - 1, z - 1)];
+    cells += `<i class="${f == null ? 'e' : f >= .99 ? 'ok' : f >= .9 ? 'warn' : 'bad'}" title="${fmtTime(t0, 86400 * 2)} – ${fmtTime(t1, 86400 * 2)}：${f == null ? '无数据' : (f * 100).toFixed(1) + '%'}"></i>`;
+  }
+  const p = tot ? up * 100 / tot : 0;
+  box.hidden = false;
+  box.innerHTML = `<div class="avh"><h3>在线率</h3><b class="mono ${p >= 99 ? 'ok' : p >= 90 ? 'warn' : 'bad'}">${p.toFixed(2)}%</b></div><div class="avbar">${cells}</div>`;
 }
 
 // 三网延迟：目标开关 + 区间统计 + 丢包标记
