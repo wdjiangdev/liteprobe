@@ -175,6 +175,9 @@ func (s *Server) loop(ctx context.Context) {
 				s.evalAlerts(now)
 				s.gcTraces(now)
 			}
+			if n%120 == 30 {
+				s.retryGeo()
+			}
 			if n%60 == 0 {
 				if err := s.store.Save(); err != nil {
 					log.Printf("save: %v", err)

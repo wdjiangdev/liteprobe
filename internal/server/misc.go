@@ -122,39 +122,6 @@ func (s *Server) notify(as AlertSettings, e Event) error {
 	return nil
 }
 
-// ---------- geo lookup ----------
-
-// lookupCountry resolves a public IP to an ISO country code using free
-// public endpoints (ip-api.com, then ipinfo.io). Disable in settings if unwanted.
-func (s *Server) lookupCountry(nodeID, ip string) {
-	cc := ""
-	if resp, err := httpClient.Get("http://ip-api.com/json/" + url.PathEscape(ip) + "?fields=status,countryCode"); err == nil {
-		var v struct{ Status, CountryCode string }
-		json.NewDecoder(resp.Body).Decode(&v)
-		resp.Body.Close()
-		if v.Status == "success" {
-			cc = v.CountryCode
-		}
-	}
-	if cc == "" {
-		if resp, err := httpClient.Get("https://ipinfo.io/" + url.PathEscape(ip) + "/country"); err == nil {
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 16))
-			resp.Body.Close()
-			if t := strings.TrimSpace(string(b)); resp.StatusCode == 200 && len(t) == 2 {
-				cc = t
-			}
-		}
-	}
-	if cc == "" {
-		return
-	}
-	s.store.mu.Lock()
-	if n := s.store.node(nodeID); n != nil {
-		n.Info.Country = strings.ToUpper(cc)
-	}
-	s.store.mu.Unlock()
-}
-
 // ---------- agent binary distribution & self-update ----------
 
 type binInfo struct {

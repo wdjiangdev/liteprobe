@@ -106,8 +106,8 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	n.Info = proto2info(hello, n.Info)
 	fillRemote(&n.Info, remote)
 	n.Info.LastSeen = time.Now().Unix()
-	needGeo := s.store.D.Settings.GeoLookup && (n.Info.Country == "" || oldIP != n.Info.IPv4+n.Info.IPv6)
-	geoIP := firstNonEmpty(n.Info.IPv4, n.Info.IPv6, remote)
+	needGeo := !s.store.D.Settings.NoGeo && (n.Info.Country == "" || oldIP != n.Info.IPv4+n.Info.IPv6)
+	geoIP := geoAddr(n.Info, remote)
 	name := n.Name
 	s.store.mu.Unlock()
 	if needGeo {
@@ -184,8 +184,8 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 					old := n.Info.IPv4 + n.Info.IPv6
 					n.Info = proto2info(h, n.Info)
 					fillRemote(&n.Info, remote)
-					if s.store.D.Settings.GeoLookup && old != n.Info.IPv4+n.Info.IPv6 {
-						go s.lookupCountry(node.ID, firstNonEmpty(n.Info.IPv4, n.Info.IPv6))
+					if !s.store.D.Settings.NoGeo && old != n.Info.IPv4+n.Info.IPv6 {
+						go s.lookupCountry(node.ID, geoAddr(n.Info, remote))
 					}
 				}
 				s.store.mu.Unlock()

@@ -60,17 +60,19 @@ type AlertSettings struct {
 }
 
 type Settings struct {
-	AdminHash      string        `json:"admin_hash"`
-	SessionSecret  string        `json:"session_secret"`
-	SiteTitle      string        `json:"site_title"`
-	BaseURL        string        `json:"base_url"` // public URL used in install commands; empty = from request
-	Timezone       string        `json:"timezone"`
-	ReportInterval int           `json:"report_interval"`
-	Nets           []NetTarget   `json:"nets"`
-	APIToken       string        `json:"api_token"` // optional token for /api/v1
-	AutoUpdate     bool          `json:"auto_update"`
-	GeoLookup      bool          `json:"geo_lookup"`
-	Alert          AlertSettings `json:"alert"`
+	AdminHash      string      `json:"admin_hash"`
+	SessionSecret  string      `json:"session_secret"`
+	SiteTitle      string      `json:"site_title"`
+	BaseURL        string      `json:"base_url"` // public URL used in install commands; empty = from request
+	Timezone       string      `json:"timezone"`
+	ReportInterval int         `json:"report_interval"`
+	Nets           []NetTarget `json:"nets"`
+	APIToken       string      `json:"api_token"` // optional token for /api/v1
+	AutoUpdate     bool        `json:"auto_update"`
+	// NoGeo disables the automatic country lookup. Inverted (zero value = on) so
+	// that a reset or hand-rebuilt data.json still gets flags automatically.
+	NoGeo bool          `json:"no_geo"`
+	Alert AlertSettings `json:"alert"`
 }
 
 type Group struct {
@@ -109,16 +111,21 @@ type Node struct {
 	NoUpdate     bool        `json:"no_update"`
 	NetsOverride []NetTarget `json:"nets_override,omitempty"`
 	// billing
-	ResetDay int      `json:"reset_day"` // 1..31, 0 = 1
-	QuotaGB  float64  `json:"quota_gb"`
-	Mode     string   `json:"mode"`   // in | out | max | sum
-	Expire   string   `json:"expire"` // YYYY-MM-DD
-	Price    float64  `json:"price"`
-	Currency string   `json:"currency"`
-	Cycle    string   `json:"cycle"`
-	Labels   string   `json:"labels"`
-	Info     NodeInfo `json:"info"`
-	Traffic  Traffic  `json:"traffic"`
+	ResetDay int     `json:"reset_day"` // 1..31, 0 = 1
+	QuotaGB  float64 `json:"quota_gb"`
+	Mode     string  `json:"mode"`   // in | out | max | sum
+	Expire   string  `json:"expire"` // YYYY-MM-DD
+	Price    float64 `json:"price"`
+	Currency string  `json:"currency"`
+	Cycle    string  `json:"cycle"`
+	Labels   string  `json:"labels"`
+	// homepage remarks: Tags is a public tag list ("长期;500 Mbps<red>"),
+	// PublicRemark a short public note, Remark is admin-only and never public.
+	Tags         string   `json:"tags"`
+	PublicRemark string   `json:"public_remark"`
+	Remark       string   `json:"remark"`
+	Info         NodeInfo `json:"info"`
+	Traffic      Traffic  `json:"traffic"`
 }
 
 type Service struct {
@@ -199,7 +206,6 @@ func LoadStore(path string) (*Store, error) {
 	}
 	if len(st.Nets) == 0 {
 		st.Nets = DefaultNets()
-		st.GeoLookup = true
 	}
 	a := &st.Alert
 	if a.OfflineSec == 0 {

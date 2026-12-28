@@ -1,0 +1,200 @@
+package server
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+
+	_ "embed"
+)
+
+// ---------- country lookup ----------
+
+// geoProvider resolves an IP to an ISO 3166-1 alpha-2 code ("" when unknown).
+type geoProvider func(ip string) string
+
+func jsonField(u, field string) string {
+	resp, err := httpClient.Get(u)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return ""
+	}
+	var v map[string]any
+	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&v) != nil {
+		return ""
+	}
+	if st, ok := v["status"].(string); ok && st != "success" {
+		return ""
+	}
+	s, _ := v[field].(string)
+	return s
+}
+
+// geoProviders are tried in order; all of them accept IPv4 and IPv6.
+var geoProviders = []geoProvider{
+	func(ip string) string {
+		return jsonField("http://ip-api.com/json/"+url.PathEscape(ip)+"?fields=status,countryCode", "countryCode")
+	},
+	func(ip string) string { return jsonField("https://api.country.is/"+url.PathEscape(ip), "country") },
+	func(ip string) string {
+		resp, err := httpClient.Get("https://ipinfo.io/" + url.PathEscape(ip) + "/country")
+		if err != nil {
+			return ""
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 16))
+		if resp.StatusCode != 200 {
+			return ""
+		}
+		return strings.TrimSpace(string(b))
+	},
+}
+
+var ccRe = regexp.MustCompile(`^[A-Z]{2}$`)
+
+// geoAddr picks the address to look up: the agent-detected public IPv4, then
+// IPv6, then the connection's source address when it is public.
+func geoAddr(info NodeInfo, remote string) string {
+	for _, a := range []string{info.IPv4, info.IPv6, remote} {
+		if ip := net.ParseIP(a); ip != nil && !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() {
+			return ip.String()
+		}
+	}
+	return ""
+}
+
+var geoBusy sync.Map // node id -> struct{}: one lookup per node at a time
+
+// lookupCountry resolves a public IP to an ISO country code using free public
+// endpoints and stores it as the node's detected country. A manual override
+// (Node.Country) still wins when displayed. Disable in settings if unwanted.
+func (s *Server) lookupCountry(nodeID, ip string) {
+	if ip == "" {
+		return
+	}
+	if _, busy := geoBusy.LoadOrStore(nodeID, struct{}{}); busy {
+		return
+	}
+	defer geoBusy.Delete(nodeID)
+	cc := ""
+	for _, p := range geoProviders {
+		if c := strings.ToUpper(strings.TrimSpace(p(ip))); ccRe.MatchString(c) {
+			cc = c
+			break
+		}
+	}
+	if cc == "" {
+		return
+	}
+	s.store.mu.Lock()
+	n := s.store.node(nodeID)
+	changed := n != nil && n.Info.Country != cc
+	if changed {
+		n.Info.Country = cc
+	}
+	s.store.mu.Unlock()
+	if changed {
+		go s.store.Save()
+	}
+}
+
+// retryGeo looks up online nodes that still have no detected country (e.g. the
+// first lookup failed or the data file was rebuilt). Called every 2 minutes.
+func (s *Server) retryGeo() {
+	type job struct{ id, ip string }
+	var jobs []job
+	s.store.mu.RLock()
+	if !s.store.D.Settings.NoGeo {
+		for _, n := range s.store.D.Nodes {
+			if n.Info.Country == "" {
+				jobs = append(jobs, job{n.ID, geoAddr(n.Info, "")})
+			}
+		}
+	}
+	s.store.mu.RUnlock()
+	for _, j := range jobs {
+		if j.ip != "" && s.nodeOnline(j.id) {
+			go s.lookupCountry(j.id, j.ip)
+		}
+	}
+}
+
+// ---------- flags ----------
+
+// flags.json.gz maps lowercase ISO codes to the inner SVG markup (viewBox 0 0 36 36)
+// of Twemoji flags (CC-BY 4.0, https://github.com/jdecked/twemoji), with path
+// coordinates rounded to keep the binary small. Served as images so flags also
+// render on Windows, which has no flag emoji.
+//
+//go:embed flags.json.gz
+var flagsGz []byte
+
+var (
+	flagsOnce sync.Once
+	flagsMap  map[string]string
+)
+
+func flagSVG(cc string) (string, bool) {
+	flagsOnce.Do(func() {
+		flagsMap = map[string]string{}
+		if zr, err := gzip.NewReader(bytes.NewReader(flagsGz)); err == nil {
+			json.NewDecoder(zr).Decode(&flagsMap)
+		}
+	})
+	v, ok := flagsMap[strings.ToLower(cc)]
+	return v, ok
+}
+
+func (s *Server) handleFlag(w http.ResponseWriter, r *http.Request) {
+	cc := strings.TrimSuffix(strings.ToLower(r.PathValue("file")), ".svg")
+	inner, ok := flagSVG(cc)
+	if !ok {
+		// neutral placeholder for unknown / unset regions
+		inner = `<rect y="5" width="36" height="26" rx="4" fill="#CBD5E1"/><path d="M12 11v15M12 11h12l-2.5 3.5L24 18H12" stroke="#64748B" stroke-width="2" fill="none" stroke-linejoin="round"/>`
+	}
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	io.WriteString(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">`+inner+`</svg>`)
+}
+
+// ---------- public tags ----------
+
+var tagColors = map[string]bool{"red": true, "orange": true, "yellow": true, "green": true, "teal": true,
+	"blue": true, "indigo": true, "purple": true, "pink": true, "gray": true}
+
+var tagRe = regexp.MustCompile(`^(.*?)\s*<([a-zA-Z]+)>$`)
+
+// ParseTags splits "长期;500 Mbps<red>，免费/月<green>" into tags. Separators are
+// ; ， , ； and newlines; an optional trailing <color> picks a palette color.
+func ParseTags(s string) []TagView {
+	var out []TagView
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ';' || r == '；' || r == ',' || r == '，' || r == '\n' }) {
+		p = strings.TrimSpace(p)
+		t := TagView{Text: p}
+		if m := tagRe.FindStringSubmatch(p); m != nil && tagColors[strings.ToLower(m[2])] {
+			t = TagView{Text: strings.TrimSpace(m[1]), Color: strings.ToLower(m[2])}
+		}
+		if t.Text != "" && len(out) < 12 {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func clip(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}

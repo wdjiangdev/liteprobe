@@ -21,6 +21,7 @@ func (s *Server) routes() http.Handler {
 	m.HandleFunc("GET /ws/agent", s.handleAgentWS)
 	m.HandleFunc("GET /install.sh", s.handleInstallScript)
 	m.HandleFunc("GET /download/{file}", s.handleDownload)
+	m.HandleFunc("GET /flags/{file}", s.handleFlag)
 
 	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.publicState(s.isAdmin(r))) })
 	m.HandleFunc("GET /api/history", s.handleNodeHistory)
@@ -192,6 +193,14 @@ type NodeView struct {
 	Currency     string        `json:"currency,omitempty"`
 	Cycle        string        `json:"cycle,omitempty"`
 	Labels       string        `json:"labels,omitempty"`
+	Tags         []TagView     `json:"tags,omitempty"`
+	PublicRemark string        `json:"public_remark,omitempty"`
+}
+
+// TagView is one public homepage tag; Color is a palette name (see tagColors).
+type TagView struct {
+	Text  string `json:"text"`
+	Color string `json:"color,omitempty"`
 }
 
 type SvcRunnerView struct {
@@ -262,7 +271,8 @@ func (s *Server) publicState(admin bool) State {
 			TrafficUsed: n.Traffic.Used(n.Mode), TrafficIn: n.Traffic.In, TrafficOut: n.Traffic.Out,
 			TrafficQuota: uint64(n.QuotaGB * (1 << 30)), TrafficMode: firstNonEmpty(n.Mode, "sum"),
 			TrafficReset: NextReset(now.In(s.loc), n.ResetDay).Unix(),
-			Expire:       n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels}
+			Expire:       n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels,
+			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark}
 		if d := s.daysLeft(n.Expire, now); d != -9999 {
 			v.DaysLeft = &d
 		}
@@ -535,6 +545,7 @@ func (s *Server) handleAdminData(w http.ResponseWriter, r *http.Request) {
 	if st, ok := out["settings"].(map[string]any); ok {
 		delete(st, "admin_hash")
 		delete(st, "session_secret")
+		st["geo_lookup"] = !d.Settings.NoGeo
 	}
 	online := map[string]bool{}
 	s.mu.Lock()
@@ -601,7 +612,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		case "auto_update":
 			json.Unmarshal(v, &st.AutoUpdate)
 		case "geo_lookup":
-			json.Unmarshal(v, &st.GeoLookup)
+			var on bool
+			json.Unmarshal(v, &on)
+			st.NoGeo = !on
 		case "alert":
 			json.Unmarshal(v, &st.Alert)
 		case "nets":
@@ -648,6 +661,7 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 		req.ResetDay = 1
 	}
 	n.ResetDay, n.QuotaGB, n.Expire, n.Price, n.Currency, n.Cycle, n.Labels = req.ResetDay, req.QuotaGB, req.Expire, req.Price, req.Currency, req.Cycle, req.Labels
+	n.Tags, n.PublicRemark, n.Remark = clip(req.Tags, 300), clip(req.PublicRemark, 300), clip(req.Remark, 2000)
 	switch req.Mode {
 	case "in", "out", "max", "sum":
 		n.Mode = req.Mode
