@@ -121,6 +121,10 @@ async function api(path, body) {
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-LP': '1' }, body: JSON.stringify(body) };
   const r = await fetch(path, { credentials: 'same-origin', ...opt });
   let j = null; try { j = await r.json(); } catch (e) { }
+  // private site: public pages send visitors without a session or share link to the login page
+  if (r.status === 401 && !location.pathname.startsWith('/admin') && !path.startsWith('/api/admin') && path !== '/api/login') {
+    location.href = '/admin?private=1&next=' + encodeURIComponent(location.pathname + location.search);
+  }
   if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
   return j;
 }
