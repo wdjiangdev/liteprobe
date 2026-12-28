@@ -151,8 +151,8 @@ function showCmd(n) {
 const NODE_FIELDS = () => [
   ['name', '名称'], ['group_id', '分组', 'select', D.groups.map(g => [g.id, g.name])], ['sort', '排序（小在前）', 'number'],
   ['country', '国家代码覆盖（如 HK，留空自动）'],
-  ['expire', '到期日', 'date'], ['price', '价格', 'number'], ['currency', '币种', 'select', [['CNY', 'CNY ¥'], ['USD', 'USD $'], ['EUR', 'EUR €'], ['HKD', 'HKD'], ['JPY', 'JPY'], ['GBP', 'GBP']]],
-  ['cycle', '周期', 'select', [['', '-'], ['月', '月付'], ['季', '季付'], ['半年', '半年付'], ['年', '年付'], ['两年', '两年付'], ['三年', '三年付'], ['永久', '永久']]],
+  ['expire', '到期日', 'date'], ['price', '价格（-1 = 免费）', 'number'], ['currency', '币种', 'select', Object.keys(CUR).map(k => [k, `${k} ${CUR[k]}`])],
+  ['cycle', '计费周期（用于折算剩余价值）', 'select', [['', '-'], ...CYCLES.map(c => [c, cycleLabel(c)])]],
   ['labels', '配置标签（如 2C2G 40G）'],
   ['tags', '首页标签（分号分隔；末尾加 &lt;red&gt; &lt;green&gt; &lt;blue&gt; &lt;orange&gt; &lt;purple&gt; &lt;gray&gt; 等可设颜色；价格与剩余天数会自动显示）', 'text', { ph: '长期;免费/月<green>;500 Mbps<red>', wide: true }],
   ['public_remark', '公开备注（首页显示）', 'textarea'],
@@ -175,6 +175,7 @@ function readNets(root) {
   return $$('.netrow:not(.nethead)', root).map(tr => ({ key: $('[name=key]', tr).value, name: $('[name=name]', tr).value.trim(), host: $('[name=host]', tr).value.trim(), port: +$('[name=port]', tr).value, method: $('[name=method]', tr).value, interval: +$('[name=interval]', tr).value }));
 }
 function editNode(n) {
+  n = { ...n, cycle: normCycle(n.cycle) };
   const ov = n.nets_override && n.nets_override.length;
   const nets = ov ? n.nets_override : D.settings.nets;
   dialog(n.id ? '编辑节点：' + n.name : '添加节点', formHTML(NODE_FIELDS(), n) +

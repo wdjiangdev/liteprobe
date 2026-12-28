@@ -28,13 +28,14 @@
     <div class="ovchart"><div class="ovh"><span>网络速率</span><span class="ovrate" id="ovRate"></span></div><div id="ovChart"></div></div>
   </section>
   <div class="toolbar">
-    <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="q" type="search" placeholder="搜索节点名称、地区、系统、标签…" autocomplete="off"></label>
+    <h2 class="tbt">节点<b class="mono" id="nodeCount">0</b></h2>
+    <div class="gtabs" id="tabs"></div>
+    <div class="fchips" id="chips"></div>
     <span class="spacer"></span>
+    <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="q" type="search" placeholder="搜索名称、地区、系统、标签" autocomplete="off" aria-keyshortcuts="Control+K Meta+K"><kbd id="qkbd">Ctrl K</kbd></label>
     <span class="sortbox" id="sortBox"><select id="sortSel" class="vsel" title="排序"></select><button class="btn sortdir" id="sortDir" type="button" title="升序/降序">▼</button></span>
-    <span class="vseg" id="viewSeg"><button type="button" data-v="card" title="网格视图"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg>网格</button><button type="button" data-v="table" title="表格视图"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>表格</button></span>
+    <span class="vseg" id="viewSeg"><button type="button" data-v="card" title="网格视图" aria-label="网格视图"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg></button><button type="button" data-v="table" title="列表视图" aria-label="列表视图"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button></span>
   </div>
-  <div class="gtabs" id="tabs"></div>
-  <div class="summary" id="summary"></div>
 <div id="nodes"></div>
   <div class="section" id="svcSection" hidden>
     <h2>服务监控</h2>

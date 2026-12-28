@@ -1,5 +1,6 @@
 'use strict';
-let state = null, group = localStorage.getItem('lp-group') || 'all', view = localStorage.getItem('lp-view') || 'card', query = '';
+let state = null, group = localStorage.getItem('lp-group') || 'all', view = localStorage.getItem('lp-view') || 'card', query = '', filt = '';
+let sparkOn = localStorage.getItem('lp-spark') === '1'; // 表格延迟列：显示小折线
 if (view !== 'card' && view !== 'table') view = 'card';
 // 排序：{k: 键, d: 1 升序 / -1 降序}；k 为空表示默认顺序
 let sort = { k: '', d: 1 };
@@ -17,31 +18,33 @@ const B = (b, d = 2) => { const t = fmtBytes(b, d); return t === '-' ? t : t.rep
 const S = b => B(b) + '/s';
 const pctTxt = p => p.toFixed(1) + '%';
 const statusDot = n => `<span class="sdot ${n.online ? '' : 'off'}" title="${n.online ? '在线' : '离线 · 最后在线 ' + fmtAgo(n.last_seen)}"></span>`;
+const offFor = n => n.last_seen ? fmtDur(Date.now() / 1000 - n.last_seen) : '从未上线';
 const nodeLink = n => `/node?id=${encodeURIComponent(n.id)}`;
 
-// ---- 价格列 / 卡片底部标签：价格、剩余天数、配置、流量配额、自定义标签 ----
-function priceText(n) {
-  if (!n.price) return '';
-  const c = n.cycle ? '/' + n.cycle : '';
-  return n.price < 0 ? '免费' + c : `${CUR[n.currency] || n.currency || ''}${n.price}${c}`;
+// ---- 时长 / 规格 / 费用 ----
+// 30 天 2 小时 / 2 小时 5 分 / 5 分；short 只取最大单位
+function fmtDur(s, short) {
+  s = Math.max(0, Math.floor(s || 0));
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (short) return d ? `${d} 天` : h ? `${h} 小时` : `${m} 分`;
+  return d ? `${d} 天 ${h} 小时` : h ? `${h} 小时 ${m} 分` : `${m} 分`;
 }
+const specLine = n => [n.virt, n.arch, n.cpu_cores ? n.cpu_cores + ' 核' : ''].filter(Boolean).map(esc).join(' · ');
 function quotaPct(n) { return n.traffic_quota ? pct(n.traffic_used, n.traffic_quota) : null; }
-function tagsHTML(n, withQuota) {
+const remainStr = n => n.remain_value > 0 ? '剩余 ' + moneyStr(n, n.remain_value) : ''; // 已到期/过期不显示 0
+// 容量：去掉多余的 0（500 GB、1 TB、1.5 TB）
+const BT = b => B(b, 2).replace(/\.0+ /, ' ').replace(/(\.\d*[1-9])0+ /, '$1 ');
+const expTxt = n => { const e = expireInfo(n); return e.t ? `<span class="${e.c}">${e.t}</span>` : ''; };
+const soon = n => n.days_left != null && n.days_left <= 7; // 7 天内到期（含已过期）
+// 自定义标签 + 隐藏标记（价格 / 到期 / 流量已有专门的列，这里不再重复）
+function ctags(n) {
   let h = '';
-  const p = priceText(n);
-  if (p) h += tagHTML(p, 'blue', '价格');
-  if (n.days_left != null) {
-    const d = n.days_left;
-    h += tagHTML(d < 0 ? `已过期${-d}天` : `余${d}天`, d < 0 ? 'red' : d <= 7 ? 'orange' : 'teal', '到期 ' + n.expire);
-  }
-  const q = quotaPct(n);
-  if (withQuota && q != null) h += tagHTML(`流量 ${q.toFixed(0)}%`, q >= 90 ? 'red' : q >= 70 ? 'orange' : 'teal',
-    `本月 ${B(n.traffic_used)} / ${B(n.traffic_quota, 0)}，${new Date(n.traffic_reset * 1000).toLocaleDateString('zh-CN')} 重置`);
-  if (n.labels) h += tagHTML(n.labels, 'gray', '配置');
   (n.tags || []).forEach(t => { h += tagHTML(t.text, t.color || 'indigo'); });
+  if (n.labels) h += tagHTML(n.labels, 'gray', '配置');
   if (n.hidden) h += tagHTML('隐藏', 'gray');
   return h;
 }
+const bar = (p, cls = '') => `<div class="bar thin ${cls}"><i class="${barCls(p)}" style="width:${Math.min(p, 100).toFixed(1)}%"></i></div>`;
 
 // ---- 排序 ----
 const netMs = x => !x ? null : x.ms >= 0 ? x.ms : x.avg >= 0 ? x.avg : null; // 超时为 null，排最后
@@ -57,6 +60,8 @@ function sortVal(n, k) {
     case 'os': return osInfo(n.os).short || '';
     case 'status': return on ? r.uptime || 0 : -(n.last_seen || 0);
     case 'price': return n.days_left == null ? null : n.days_left;
+    case 'remain': return n.remain_value == null ? null : n.remain_value;
+    case 'traffic': return n.traffic_quota ? quotaPct(n) : null;
   }
   if (!on) return null;
   switch (k) {
@@ -70,8 +75,8 @@ function sortVal(n, k) {
   }
   return null;
 }
-// 首次点击的方向：资源/速率默认从大到小，其余从小到大
-const firstDir = k => ['cpu', 'mem', 'disk', 'up', 'down', 'tup', 'tdown', 'status'].includes(k) ? -1 : 1;
+// 首次点击的方向：资源/速率/流量默认从大到小，其余从小到大
+const firstDir = k => ['cpu', 'mem', 'disk', 'up', 'down', 'tup', 'tdown', 'status', 'traffic', 'remain'].includes(k) ? -1 : 1;
 const coll = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 function sorted(nodes) {
   const idx = new Map(state.nodes.map((n, i) => [n.id, i]));
@@ -97,84 +102,102 @@ function clickSort(k) {
 }
 // 表头 / 下拉共用的排序键
 function sortKeys(netNames) {
-  return [['name', '名称'], ['os', '系统'], ['status', '状态/运行时间'], ['cpu', 'CPU'], ['mem', '内存'], ['disk', '磁盘'], ['up', '上传速度'], ['down', '下载速度'], ['tup', '总上传'], ['tdown', '总下载'],
-    ...netNames.flatMap(nm => [[`net|${encodeURIComponent(nm)}|ms`, nm + '延迟'], [`net|${encodeURIComponent(nm)}|loss`, nm + '丢包']]), ['price', '到期']];
+  return [['name', '名称'], ['status', '运行时间'], ['cpu', 'CPU'], ['mem', '内存'], ['disk', '硬盘'], ['down', '下载速度'], ['up', '上传速度'],
+    ...netNames.flatMap(nm => [[`net|${encodeURIComponent(nm)}|ms`, nm + '延迟'], [`net|${encodeURIComponent(nm)}|loss`, nm + '丢包']]),
+    ['traffic', '本期流量'], ['price', '到期时间'], ['remain', '剩余价值'], ['tdown', '总下载'], ['tup', '总上传'], ['os', '系统']];
 }
 const arrow = k => sort.k === k ? (sort.d === 1 ? '▲' : '▼') : '';
 const sk = (k, label, cls = '') => `<button type="button" class="sk ${cls} ${sort.k === k ? 'on' : ''}" data-k="${esc(k)}" title="点击排序">${label}<em>${arrow(k)}</em></button>`;
 const netNamesOf = nodes => { const s = []; nodes.forEach(n => (n.nets || []).forEach(x => { if (!s.includes(x.name)) s.push(x.name); })); return s; };
 
-// ---- 网格（卡片）视图 ----
-function mrow(label, p, sub) {
-  return `<div class="mrow"><span>${label}</span><div class="bar thin"><i class="${barCls(p)}" style="width:${Math.min(p, 100).toFixed(1)}%"></i></div><b>${pctTxt(p)}</b>${sub ? `<div class="csub">${sub}</div>` : ''}</div>`;
+// ---- 三网：心跳条（最近若干次检测，每格按延迟等级着色，超时为红）----
+function ticks(vals, on, n = 30) {
+  const v = (vals || []).slice(-n), pad = n - v.length;
+  let h = '';
+  for (let i = 0; i < n; i++) {
+    const x = i < pad || !on ? null : v[i - pad];
+    h += `<rect x="${i * 4}" y="0" width="3" height="12" rx=".6" class="${x == null ? 'e' : x < 0 ? 'bad' : latLvl(x)}"/>`;
+  }
+  return `<svg class="ticks" viewBox="0 0 ${n * 4 - 1} 12" preserveAspectRatio="none" aria-hidden="true">${h}</svg>`;
 }
-function netMini(x, on) {
-  const ms = netMs(x), dead = !on || ms == null && x.avg < 0;
-  return `<div class="nm3" title="${dead ? '-' : `当前 ${x.ms < 0 ? '超时' : x.ms + 'ms'} · 平均 ${x.avg < 0 ? '-' : x.avg + 'ms'} · 丢包 ${x.loss}%`}">
-    <div class="nm3h"><span>${esc(x.name)}</span>${dead ? '<span class="muted">-</span>' : `<b class="${latLvl(ms == null ? -1 : ms)}">${ms == null ? '超时' : ms.toFixed(0) + 'ms'}</b>`}</div>
-    ${dead ? '<svg class="spark"></svg>' : spark(x.spark, 80, 16)}<div class="nm3l ${dead ? 'muted' : lossLvl(x.loss)}">丢包 ${dead ? '-' : x.loss.toFixed(0) + '%'}</div></div>`;
+const msTxt = x => { const ms = netMs(x); return ms == null ? (x.avg < 0 ? '-' : '超时') : ms.toFixed(0); };
+const netTitle = x => `${x.name} 当前 ${x.ms < 0 ? '超时' : x.ms + 'ms'} · 平均 ${x.avg < 0 ? '-' : x.avg + 'ms'} · 丢包 ${x.loss}%`;
+
+// ---- 网格（卡片）视图 ----
+// 一行：标签 | 进度条 | 百分比 | 容量
+function mrow(label, p, cap, on, txt) {
+  return `<div class="mrow"><span>${label}</span>${bar(on && p != null ? p : 0, on && p != null ? '' : 'e')}<b>${txt != null ? txt : on && p != null ? pctTxt(p) : '–'}</b><em>${cap || ''}</em></div>`;
 }
 function card(n) {
   const r = n.report || {}, on = n.online, oi = osInfo(n.os);
   const mem = pct(r.mem_used, r.mem_total), disk = pct(r.disk_used, r.disk_total), q = quotaPct(n);
-  const tags = tagsHTML(n, false);
+  const tags = ctags(n), price = priceStr(n), rem = remainStr(n), exp = expTxt(n);
+  const st = on ? `<span class="cst" title="已运行 ${fmtUptimeLong(r.uptime)}"><i class="sdot"></i>${fmtDur(r.uptime, true)}</span>`
+    : `<span class="cst off" title="最后在线 ${n.last_seen ? new Date(n.last_seen * 1000).toLocaleString('zh-CN', { hour12: false }) : '-'}"><i class="sdot off"></i>离线 ${n.last_seen ? fmtDur(Date.now() / 1000 - n.last_seen, true) : '从未上线'}</span>`;
+  const traffic = q != null ? mrow('流量', q, BT(n.traffic_quota), true) : mrow('流量', null, '已用 ' + B(n.traffic_used), true, '不限');
   return `<div class="card ncard ${on ? '' : 'offline'}">
-  <div class="nch">${flag(n.country)}<a class="nname" href="${nodeLink(n)}" title="${esc(n.name)}">${esc(n.name)}</a>${statusDot(n)}</div>
-  <div class="nsub"><span class="osv" title="${esc(n.os || '')}">${osIcon(n.os, 14)}<span>${esc(oi.short)}${n.arch ? ' · ' + esc(n.arch) : ''}</span></span><span class="spacer"></span><span class="mono">${on ? fmtUptime(r.uptime) : '离线 ' + fmtAgo(n.last_seen)}</span></div>
+  <div class="nch">${flag(n.country)}<a class="nname" href="${nodeLink(n)}" title="${esc(n.name + (n.public_remark ? '\n' + n.public_remark : ''))}">${esc(n.name)}</a>${st}</div>
+  <div class="nsub"><span class="osv" title="${esc(n.os || '')}">${osIcon(n.os, 14)}<span>${esc(oi.short)}${n.virt ? ' · ' + esc(n.virt) : ''}${n.arch ? ' · ' + esc(n.arch) : ''}</span></span><span class="spacer"></span>${exp}</div>
   <div class="ncb">
-    ${on ? mrow('CPU', r.cpu || 0, '') + mrow('内存', mem, `${B(r.mem_used)} / ${B(r.mem_total)}`) + mrow('磁盘', disk, `${B(r.disk_used)} / ${B(r.disk_total)}`)
-      + (q != null ? mrow('流量', q, `${B(n.traffic_used)} / ${B(n.traffic_quota, 0)}`) : '') : ''}
-    ${on ? '' : `<div class="offnote">离线 · 最后在线 ${fmtAgo(n.last_seen)}</div>`}
-    <div class="kvs" ${on ? '' : 'hidden'}>
-      <div><span>上传</span><b class="up">↑ ${on ? S(r.net_out_rate) : '-'}</b></div><div><span>下载</span><b class="down">↓ ${on ? S(r.net_in_rate) : '-'}</b></div>
-      <div><span>总上传</span><b>${on ? B(r.net_out_total) : '-'}</b></div><div><span>总下载</span><b>${on ? B(r.net_in_total) : '-'}</b></div>
-    </div>
-    ${on && (n.nets || []).length ? `<div class="nets3">${n.nets.map(x => netMini(x, on)).join('')}</div>` : ''}
+    <div class="mrows">${mrow('CPU', on ? r.cpu || 0 : null, n.cpu_cores ? n.cpu_cores + ' 核' : '', on)}${mrow('内存', on ? mem : null, on ? BT(r.mem_total) : '', on)}${mrow('硬盘', on ? disk : null, on ? BT(r.disk_total) : '', on)}${traffic}</div>
+    <div class="kv2"><span>网速</span><b class="sp-down">↓ ${on ? S(r.net_in_rate) : '–'}</b><b class="sp-up">↑ ${on ? S(r.net_out_rate) : '–'}</b>
+      <span>累计</span><b title="开机以来">↓ ${on ? B(r.net_in_total) : '–'}</b><b title="开机以来">↑ ${on ? B(r.net_out_total) : '–'}</b></div>
+    ${(n.nets || []).length ? `<div class="hb">${n.nets.map(x => `<div class="hbr" title="${on ? esc(netTitle(x)) : '离线'}"><span>${esc(x.name)}</span>${ticks(x.spark, on)}<b class="${on ? latLvl(netMs(x) == null ? -1 : netMs(x)) : 'muted'}">${on ? msTxt(x) + (netMs(x) == null ? '' : '<small>ms</small>') : '–'}</b><i class="${on ? lossLvl(x.loss) : 'muted'}">${on && x.loss > 0 ? x.loss.toFixed(0) + '%' : ''}</i></div>`).join('')}</div>` : ''}
+    ${tags || n.public_remark ? `<div class="ntags">${tags}${n.public_remark ? `<span class="remark" title="${esc(n.public_remark)}">${esc(n.public_remark)}</span>` : ''}</div>` : ''}
   </div>
-  ${tags || n.public_remark ? `<div class="ncf">${tags}${n.public_remark ? `<div class="remark" title="${esc(n.public_remark)}">${esc(n.public_remark)}</div>` : ''}</div>` : ''}
+  <div class="ncf"><span>费用</span><b>${price || '–'}</b><span class="spacer"></span><b class="rem">${rem}</b></div>
 </div>`;
 }
 
-// ---- 表格视图 ----
-function tbar(p, on) {
-  if (!on) return '<span class="muted">-</span>';
-  return `<div class="tbar"><div class="bar thin"><i class="${barCls(p)}" style="width:${Math.min(p, 100).toFixed(1)}%"></i></div><span>${pctTxt(p)}</span></div>`;
+// ---- 表格（列表）视图：两行单元格，1440 宽下所有关键列都能放下 ----
+const dash = '<span class="muted">–</span>';
+function resTd(cls, p, l2, on, title = '') {
+  if (!on) return `<td class="${cls}">${dash}</td>`;
+  return `<td class="${cls}"${title ? ` title="${esc(title)}"` : ''}><div class="c2"><b>${pctTxt(p)}</b>${bar(p)}<small>${l2}</small></div></td>`;
 }
-// 每个网络一列：当前延迟（按等级着色）+ 丢包，下面一条小折线（同 v0.1.4）
-function netTd(x, on) {
-  if (!on || !x) return '<td class="c-net num"><span class="muted">-</span></td>';
-  const ms = netMs(x), dead = ms == null && x.avg < 0;
-  return `<td class="c-net num" title="${esc(x.name)} 当前 ${x.ms < 0 ? '超时' : x.ms + 'ms'} · 平均 ${x.avg < 0 ? '-' : x.avg + 'ms'} · 丢包 ${x.loss}%"><div class="ntd">
-    <div class="l"><b class="${dead ? 'muted' : latLvl(ms == null ? -1 : ms)}">${dead ? '-' : ms == null ? '超时' : ms.toFixed(0) + 'ms'}</b><i class="${lossLvl(x.loss)}">${dead ? '' : x.loss.toFixed(0) + '%'}</i></div>${spark(x.spark, 70, 14)}</div></td>`;
+function latTd(n, nets) {
+  const on = n.online;
+  return `<td class="c-lat"><div class="lat3">${nets.map(nm => {
+    const x = netOf(n, nm);
+    if (!on || !x) return `<div class="l1"><b class="muted">–</b><small>${esc(nm)}</small></div>`;
+    const ms = netMs(x), lv = ms == null ? (x.avg < 0 ? 'muted' : 'bad') : latLvl(ms);
+    const loss = x.loss > 0 ? `<i class="${lossLvl(x.loss)}">${x.loss.toFixed(0)}%</i>` : '';
+    return `<div class="l1" title="${esc(netTitle(x))}"><b class="${lv}">${msTxt(x)}${sparkOn ? loss : ''}</b>${sparkOn ? spark(x.spark, 44, 12) : `<small>${esc(nm)}${loss}</small>`}</div>`;
+  }).join('')}</div></td>`;
 }
 function table(nodes) {
   const nets = netNamesOf(nodes);
+  const latH = `<div class="lath"><span>延迟 ms<button type="button" class="sptg ${sparkOn ? 'on' : ''}" id="sparkTg" title="${sparkOn ? '显示线路名' : '显示最近延迟折线'}">∿</button></span><div class="lat3">${nets.map(nm => sk(`net|${encodeURIComponent(nm)}|ms`, esc(nm))).join('')}</div></div>`;
   return `<div class="tablewrap"><table class="ntable"><thead><tr>
-  <th class="c-name">${sk('name', '节点名称')}</th><th class="c-os">${sk('os', '系统')}</th><th class="c-st">${sk('status', '状态')}</th>
-  <th class="c-res ctr">${sk('cpu', 'CPU')}</th><th class="c-res ctr">${sk('mem', '内存')}</th><th class="c-res ctr">${sk('disk', '磁盘')}</th>
-  <th class="c-tags">${sk('price', '价格 / 到期')}</th>
-  ${nets.map(nm => `<th class="c-net num">${sk(`net|${encodeURIComponent(nm)}|ms`, esc(nm))}${sk(`net|${encodeURIComponent(nm)}|loss`, '丢包', 'sub')}</th>`).join('')}
-  <th class="c-sp num">${sk('up', '上传')}</th><th class="c-sp num">${sk('down', '下载')}</th><th class="c-tot num">${sk('tup', '总上传')}</th><th class="c-tot num">${sk('tdown', '总下载')}</th><th class="c-sp2 num">${sk('down', '网速')}</th>
+  <th class="c-name">${sk('name', '节点')}</th><th class="c-st">${sk('status', '状态')}</th>
+  <th class="c-cpu">${sk('cpu', 'CPU')}</th><th class="c-mem">${sk('mem', '内存')}</th><th class="c-disk">${sk('disk', '硬盘')}</th>
+  <th class="c-sp">${sk('down', '网速')}</th>${nets.length ? `<th class="c-lat">${latH}</th>` : ''}
+  <th class="c-traf">${sk('traffic', '本期流量')}</th><th class="c-price">${sk('price', '价格 · 剩余')}</th><th class="c-tot">${sk('tdown', '累计')}</th>
   </tr></thead><tbody>${nodes.map(n => {
-    const r = n.report || {}, on = n.online, oi = osInfo(n.os);
+    const r = n.report || {}, on = n.online, q = quotaPct(n), e = expireInfo(n), price = priceStr(n), tags = ctags(n);
+    const mem = pct(r.mem_used, r.mem_total), disk = pct(r.disk_used, r.disk_total);
+    const lv = [r.load1, r.load5, r.load15].map(v => (+v || 0).toFixed(2)), load = `${lv[0]}<span class="l5"> ${lv[1]} ${lv[2]}</span>`;
     return `<tr class="${on ? '' : 'off'}">
-    <td class="c-name"><div class="tn">${flag(n.country)}<div class="tnm"><a href="${nodeLink(n)}" title="${esc(n.name + (n.public_remark ? '\n' + n.public_remark : ''))}">${esc(n.name)}</a>
-      <small>${on ? `<span class="ul">${fmtUptimeLong(r.uptime)}</span><span class="us">${fmtUptime(r.uptime)}</span>` : '离线 · ' + fmtAgo(n.last_seen)}</small></div></div></td>
-    <td class="c-os"><span class="osv" title="${esc(n.os || '')}${n.arch ? ' / ' + esc(n.arch) : ''}">${osIcon(n.os, 18)}<span class="ost">${esc(oi.short)}</span></span></td>
-    <td class="c-st"><span class="stxt">${statusDot(n)}${on ? '在线' : '离线'}</span></td>
-    <td class="c-res">${tbar(r.cpu || 0, on)}</td><td class="c-res">${tbar(pct(r.mem_used, r.mem_total), on)}</td><td class="c-res">${tbar(pct(r.disk_used, r.disk_total), on)}</td>
-    <td class="c-tags"><div class="ptags">${tagsHTML(n, true) || '<span class="muted">-</span>'}</div></td>
-    ${nets.map(nm => netTd(netOf(n, nm), on)).join('')}
-    <td class="c-sp num sp-up">${on ? '↑ ' + S(r.net_out_rate) : '-'}</td><td class="c-sp num sp-down">${on ? '↓ ' + S(r.net_in_rate) : '-'}</td>
-    <td class="c-tot num" title="开机以来；本月 ↑${B(n.traffic_out)} ↓${B(n.traffic_in)}">${on ? B(r.net_out_total) : '-'}</td><td class="c-tot num" title="开机以来；本月 ↑${B(n.traffic_out)} ↓${B(n.traffic_in)}">${on ? B(r.net_in_total) : '-'}</td>
-    <td class="c-sp2 num">${on ? `<span class="sp-up">↑${fmtSpeed(r.net_out_rate)}</span><br><span class="sp-down">↓${fmtSpeed(r.net_in_rate)}</span>` : '-'}</td></tr>`;
+    <td class="c-name"><div class="tn">${flag(n.country)}<div class="tnm"><div class="tl1"><a href="${nodeLink(n)}" title="${esc(n.name + ((n.tags || []).length ? '\n标签：' + n.tags.map(t => t.text).join('、') : '') + (n.public_remark ? '\n' + n.public_remark : ''))}">${esc(n.name)}</a>${tags ? `<span class="ttags">${tags}</span>` : ''}</div>
+      <small><span class="osv" title="${esc(n.os || '')}">${osIcon(n.os, 12)}</span>${specLine(n) || esc(osInfo(n.os).short)}</small></div></div></td>
+    <td class="c-st"><div class="c2"><span class="stxt">${statusDot(n)}${on ? '在线' : '离线'}</span><small>${on ? fmtDur(r.uptime) : offFor(n)}</small></div></td>
+    ${resTd('c-cpu', r.cpu || 0, load, on, '负载 1/5/15 分钟')}${resTd('c-mem', mem, B(r.mem_used), on, `${B(r.mem_used)} / ${B(r.mem_total)}`)}${resTd('c-disk', disk, B(r.disk_used), on, `${B(r.disk_used)} / ${B(r.disk_total)}`)}
+    <td class="c-sp">${on ? `<div class="c2 sp"><span class="sp-down">↓ ${S(r.net_in_rate)}</span><span class="sp-up">↑ ${S(r.net_out_rate)}</span></div>` : dash}</td>
+    ${nets.length ? latTd(n, nets) : ''}
+    <td class="c-traf" title="本期 ↓${B(n.traffic_in)} ↑${B(n.traffic_out)}，${new Date(n.traffic_reset * 1000).toLocaleDateString('zh-CN')} 重置">${q != null
+      ? `<div class="c2"><b>${q.toFixed(0)}%</b>${bar(q)}<small>${B(n.traffic_used)} / ${BT(n.traffic_quota)}</small></div>`
+      : `<div class="c2"><b>${B(n.traffic_used)}</b><small>不限</small></div>`}</td>
+    <td class="c-price">${price || e.t ? `<div class="c2 pr"><span>${price || dash}</span><small>${[remainStr(n), e.t ? `<span class="${e.c}">${e.t}</span>` : ''].filter(Boolean).join(' · ')}</small></div>` : dash}</td>
+    <td class="c-tot" title="开机以来">${on ? `<div class="c2 sp"><span>↓ ${B(r.net_in_total)}</span><span>↑ ${B(r.net_out_total)}</span></div>` : dash}</td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 
 // 表头点击（事件委托，刷新重绘后依然有效）
-$('#nodes').addEventListener('click', e => { const b = e.target.closest('.sk'); if (b) clickSort(b.dataset.k); });
+$('#nodes').addEventListener('click', e => {
+  if (e.target.closest('#sparkTg')) { sparkOn = !sparkOn; localStorage.setItem('lp-spark', sparkOn ? '1' : '0'); render(); return; }
+  const b = e.target.closest('.sk'); if (b) clickSort(b.dataset.k);
+});
 function sortUI(nets) {
-  $('#sortBox').classList.toggle('on', view === 'card');
   const opts = '<option value="">默认排序</option>' + sortKeys(nets).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('');
   const sel = $('#sortSel');
   if (sel._h !== opts) { sel.innerHTML = opts; sel._h = opts; }
@@ -184,6 +207,14 @@ function sortUI(nets) {
 }
 $('#sortSel').onchange = e => { const k = e.target.value; sort = k ? { k, d: firstDir(k) } : { k: '', d: 1 }; saveSort(); render(); };
 $('#sortDir').onclick = () => { if (sort.k) { sort.d = -sort.d; saveSort(); render(); } };
+
+// 搜索快捷键：Ctrl/⌘ + K 聚焦，Esc 清空并失焦
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+$('#qkbd').textContent = isMac ? '⌘ K' : 'Ctrl K';
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#q').focus(); $('#q').select(); }
+  else if (e.key === 'Escape' && document.activeElement === $('#q')) { $('#q').value = ''; query = ''; $('#q').blur(); render(); }
+});
 
 // ---- 总览 ----
 const RATE_KEY = 'lp-rates', RATE_N = 90;
@@ -224,7 +255,7 @@ tick(); setInterval(tick, 1000);
 
 function matches(n, gname) {
   if (!query) return true;
-  const hay = [n.name, n.country, regionName(n.country), n.os, osInfo(n.os).name, n.arch, gname, n.labels, n.public_remark, ...(n.tags || []).map(t => t.text)].join(' ').toLowerCase();
+  const hay = [n.name, n.country, regionName(n.country), n.os, osInfo(n.os).name, n.arch, n.virt, gname, n.labels, n.public_remark, ...(n.tags || []).map(t => t.text)].join(' ').toLowerCase();
   return query.split(/\s+/).every(w => hay.includes(w));
 }
 
@@ -238,13 +269,21 @@ function render() {
   const used = new Set(state.nodes.map(n => n.group));
   const groups = state.groups.filter(g => used.has(g.id)), gname = Object.fromEntries(state.groups.map(g => [g.id, g.name]));
   if (group !== 'all' && !groups.find(g => g.id === group)) group = 'all';
+  const inGroup = state.nodes.filter(n => group === 'all' || n.group === group);
   const cnt = id => state.nodes.filter(n => id === 'all' || n.group === id).length;
   setHTML($('#tabs'), groups.length ? [{ id: 'all', name: '全部' }, ...groups].map(g =>
     `<button type="button" class="${g.id === group ? 'on' : ''}" data-g="${esc(g.id)}">${esc(g.name)}<i>${cnt(g.id)}</i></button>`).join('') : '');
   $$('#tabs [data-g]').forEach(t => t.onclick = () => { group = t.dataset.g; localStorage.setItem('lp-group', group); render(); });
-  const nodes = sorted(state.nodes.filter(n => (group === 'all' || n.group === group) && matches(n, gname[n.group])));
+  // 状态筛选（再点一次取消）：离线 / 7 天内到期（含已过期）
+  const nOff = inGroup.filter(n => !n.online).length, nExp = inGroup.filter(soon).length;
+  if (filt === 'off' && !nOff || filt === 'exp' && !nExp) filt = '';
+  setHTML($('#chips'), [nOff || filt === 'off' ? `<button type="button" class="chip c-off ${filt === 'off' ? 'on' : ''}" data-f="off" title="只看离线节点"><i></i>离线<b>${nOff}</b></button>` : '',
+    nExp || filt === 'exp' ? `<button type="button" class="chip c-exp ${filt === 'exp' ? 'on' : ''}" data-f="exp" title="只看 7 天内到期或已过期的节点"><i></i>即将到期<b>${nExp}</b></button>` : ''].join(''));
+  $$('#chips [data-f]').forEach(c => c.onclick = () => { filt = filt === c.dataset.f ? '' : c.dataset.f; render(); });
+  const nodes = sorted(inGroup.filter(n => matches(n, gname[n.group]) && (filt === 'off' ? !n.online : filt === 'exp' ? soon(n) : true)));
   sortUI(netNamesOf(state.nodes));
-  $('#summary').textContent = `${nodes.length} 台服务器 · ${nodes.filter(n => n.online).length} 在线`;
+  $('#nodeCount').textContent = nodes.length;
+  $('#nodeCount').title = `${nodes.length} 台 · ${nodes.filter(n => n.online).length} 在线`;
   const html = !state.nodes.length ? '<div class="card muted">暂无节点。登录后台添加节点后，在服务器上运行一键安装命令即可。</div>'
     : !nodes.length ? '<div class="card muted">没有匹配的节点</div>'
     : view === 'table' ? table(nodes) : `<div class="grid">${nodes.map(card).join('')}</div>`;

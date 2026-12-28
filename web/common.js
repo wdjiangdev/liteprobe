@@ -96,7 +96,26 @@ const pct = (u, t) => t ? Math.min(100, u * 100 / t) : 0;
 const lvl = (v, a, b) => v < a ? 'ok' : v < b ? 'warn' : 'bad';
 const latLvl = ms => ms < 0 ? 'bad' : lvl(ms, 100, 200);
 const lossLvl = l => lvl(l, 5, 20);
-const CUR = { CNY: '¥', USD: '$', EUR: '€', HKD: 'HK$', JPY: '¥', GBP: '£' };
+const CUR = { CNY: '¥', USD: '$', EUR: '€', HKD: 'HK$', JPY: 'JP¥', GBP: '£', TWD: 'NT$', SGD: 'S$', KRW: '₩', CAD: 'C$', AUD: 'A$', RUB: '₽', INR: '₹', CHF: 'CHF ' };
+// 计费周期（后台存简称）；旧数据「永久」显示为一次性
+const CYCLES = ['月', '季', '半年', '年', '两年', '三年', '五年', '一次性'];
+const normCycle = c => { c = String(c || '').trim().replace(/付$/, ''); return c === '永久' || c === '一次' ? '一次性' : c; };
+const cycleLabel = c => { c = normCycle(c); return !c ? '' : c === '一次性' ? c : c + '付'; };
+// 价格文本：¥29.90 / 月付；免费；价格未填返回空
+function priceStr(n, sep = ' / ') {
+  if (!n.price) return '';
+  const c = cycleLabel(n.cycle);
+  if (n.price < 0) return '免费';
+  const cur = CUR[n.currency] ?? (n.currency ? n.currency + ' ' : '');
+  return cur + (+n.price).toFixed(2) + (c ? sep + c : '');
+}
+const moneyStr = (n, v) => (CUR[n.currency] ?? (n.currency ? n.currency + ' ' : '')) + (+v).toFixed(2);
+// 到期文本与等级：12 天后到期 / 今天到期（琥珀） / 已过期 3 天（红）
+function expireInfo(n) {
+  if (n.days_left == null) return n.price ? { t: normCycle(n.cycle) === '一次性' || n.price < 0 ? '长期' : '', c: '' } : { t: '', c: '' };
+  const d = n.days_left;
+  return d < 0 ? { t: `已过期 ${-d} 天`, c: 'bad' } : d === 0 ? { t: '今天到期', c: 'warn' } : { t: `${d} 天后到期`, c: d <= 7 ? 'warn' : '' };
+}
 
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-LP': '1' }, body: JSON.stringify(body) };
@@ -196,10 +215,14 @@ function drawChart(cv, times, series, opt = {}) {
   });
   // 丢包等标记点：有值时画在线上，无值（超时）时画在底部
   const bad = cssVar('--bad');
-  (opt.marks || []).forEach(m => {
+  // 点很密时缩小半径并调淡，避免红点糊成一片
+  const marks = opt.marks || [], gap = pw / Math.max(1, n - 1);
+  const dense = marks.length > pw / 10;
+  const rad = Math.max(1.1, Math.min(2.6, gap * .45, dense ? 1.6 : 2.6));
+  marks.forEach(m => {
     const s = series[m.s]; if (!s || s.hidden) return;
     const v = s.vals[m.i], x = X(m.i), y = v == null ? T + ph - 3 : Y(v);
-    c.fillStyle = bad; c.globalAlpha = Math.min(1, .45 + (m.w || 0)); c.beginPath(); c.arc(x, y, m.r || 2.6, 0, 7); c.fill(); c.globalAlpha = 1;
+    c.fillStyle = bad; c.globalAlpha = Math.min(1, .45 + (m.w || 0)) * (dense ? .7 : 1); c.beginPath(); c.arc(x, y, m.r || rad, 0, 7); c.fill(); c.globalAlpha = 1;
   });
   cv._chart = { times, series, opt, X, Y, L, R, T, ph, pw, n, fmt, span, col };
   if (cv._bound) return;
