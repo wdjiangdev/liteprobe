@@ -138,59 +138,108 @@ function spark(vals, w = 80, h = 18) {
   return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${lost}<path d="${d}"/></svg>`;
 }
 
-// ----- line chart (canvas) -----
-const PALETTE = ['#3b82f6', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#64748b'];
+// ----- line chart (canvas)：十字准线 + 悬浮提示，自适应宽度 -----
+const PALETTE = ['#14b8a6', '#f59e0b', '#7c8cff', '#f0605a', '#a78bfa', '#ec4899', '#38bdf8', '#94a3b8'];
 function cssVar(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
-
+function fmtTime(ts, span) {
+  const d = new Date(ts * 1000), p = x => String(x).padStart(2, '0');
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  return span > 86400 * 1.5 ? `${d.getMonth() + 1}/${d.getDate()} ${hm}` : span <= 1200 ? `${hm}:${p(d.getSeconds())}` : hm;
+}
+// series: [{name, color, vals, hidden, area}]；opt: {unit, max, fmt, marks: [{i, s, title}], areaAll}
 function drawChart(cv, times, series, opt = {}) {
-  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight || 180;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight || 170;
+  if (!W) return;
   cv.width = W * dpr; cv.height = H * dpr;
-  const c = cv.getContext('2d'); c.scale(dpr, dpr); c.clearRect(0, 0, W, H);
-  const fmt = opt.fmt || (v => (+v).toFixed(v < 1 ? 2 : v < 10 ? 1 : 0) + (opt.unit || ''));
-  const L = 58, R = 14, T = 10, B = 22, pw = W - L - R, ph = H - T - B;
+  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+  const fmt = opt.fmt || (v => (v === 0 ? '0' : (+v).toFixed(v < 1 ? 2 : v < 10 ? 1 : 0)) + (opt.unit || ''));
+  const mono = '11px ui-monospace, "JetBrains Mono", "SF Mono", Consolas, monospace';
+  const vis = series.filter(s => !s.hidden);
   let max = opt.max || 0;
-  series.forEach(s => s.vals.forEach(v => { if (v != null && v > max) max = v; }));
-  if (!opt.max) max = max <= 0 ? 1 : max * 1.1;
-  const n = times.length, X = i => L + (n <= 1 ? 0 : i / (n - 1) * pw), Y = v => T + ph - v / max * ph;
-  c.font = '11px system-ui, sans-serif'; c.fillStyle = cssVar('--muted'); c.strokeStyle = cssVar('--grid'); c.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {
-    const v = max * i / 4, y = Y(v);
-    c.beginPath(); c.moveTo(L, y); c.lineTo(W - R, y); c.stroke();
-    c.textAlign = 'right'; c.fillText(fmt(v), L - 6, y + 4);
+  vis.forEach(s => s.vals.forEach(v => { if (v != null && v > max) max = v; }));
+  if (!opt.max) max = max <= 0 ? 1 : max * 1.12;
+  c.font = mono;
+  const L = Math.max(34, Math.ceil(Math.max(c.measureText(fmt(max)).width, c.measureText(fmt(max / 2)).width)) + 10), R = 8, T = 8, B = 20;
+  const pw = W - L - R, ph = H - T - B, n = times.length;
+  const X = i => L + (n <= 1 ? pw / 2 : i / (n - 1) * pw), Y = v => T + ph - Math.min(v, max) / max * ph;
+  const muted = cssVar('--muted'), grid = cssVar('--border'), card = cssVar('--card'), fg = cssVar('--fg');
+  c.fillStyle = muted; c.strokeStyle = grid; c.lineWidth = 1;
+  for (let i = 0; i <= 3; i++) {
+    const v = max * i / 3, y = Math.round(Y(v)) + .5;
+    c.setLineDash(i ? [2, 3] : []); c.beginPath(); c.moveTo(L, y); c.lineTo(W - R, y); c.stroke();
+    c.textAlign = 'right'; c.textBaseline = 'middle'; c.fillText(fmt(v), L - 6, y);
   }
-  c.textAlign = 'center';
-  const span = n ? times[n - 1] - times[0] : 0;
-  for (let i = 0; i < 6 && n > 1; i++) {
-    const idx = Math.round(i / 5 * (n - 1)), d = new Date(times[idx] * 1000);
-    const lab = span > 2 * 86400 ? `${d.getMonth() + 1}/${d.getDate()}` : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    c.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
-    c.fillText(lab, X(idx), H - 6);
+  c.setLineDash([]); c.textBaseline = 'alphabetic';
+  const span = n > 1 ? times[n - 1] - times[0] : 0, ticks = W < 420 ? 3 : 5;
+  for (let i = 0; i < ticks && n > 1; i++) {
+    const idx = Math.round(i / (ticks - 1) * (n - 1));
+    c.textAlign = i === 0 ? 'left' : i === ticks - 1 ? 'right' : 'center';
+    c.fillText(fmtTime(times[idx], span), X(idx), H - 5);
   }
+  const col = (s, k) => s.color || PALETTE[k % PALETTE.length];
   series.forEach((s, k) => {
-    c.strokeStyle = s.color || PALETTE[k % PALETTE.length]; c.lineWidth = 1.5; c.beginPath();
-    let pen = false;
-    s.vals.forEach((v, i) => { if (v == null) { pen = false; return; } pen ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v)); pen = true; });
-    c.stroke();
-    c.fillStyle = c.strokeStyle; // isolated points
-    s.vals.forEach((v, i) => { if (v != null && s.vals[i - 1] == null && s.vals[i + 1] == null) c.fillRect(X(i) - 1.5, Y(v) - 1.5, 3, 3); });
+    if (s.hidden) return;
+    const color = col(s, k);
+    const segs = []; let cur = [];
+    s.vals.forEach((v, i) => { if (v == null) { if (cur.length) segs.push(cur); cur = []; } else cur.push(i); });
+    if (cur.length) segs.push(cur);
+    if (s.area || opt.areaAll) segs.forEach(sg => {
+      if (sg.length < 2) return;
+      const g = c.createLinearGradient(0, T, 0, T + ph); g.addColorStop(0, color + '40'); g.addColorStop(1, color + '05');
+      c.fillStyle = g; c.beginPath(); c.moveTo(X(sg[0]), T + ph); sg.forEach(i => c.lineTo(X(i), Y(s.vals[i]))); c.lineTo(X(sg[sg.length - 1]), T + ph); c.closePath(); c.fill();
+    });
+    c.strokeStyle = color; c.lineWidth = 1.5; c.lineJoin = 'round';
+    segs.forEach(sg => {
+      c.beginPath(); sg.forEach((i, j) => j ? c.lineTo(X(i), Y(s.vals[i])) : c.moveTo(X(i), Y(s.vals[i]))); c.stroke();
+      if (sg.length === 1) { c.fillStyle = color; c.fillRect(X(sg[0]) - 1.5, Y(s.vals[sg[0]]) - 1.5, 3, 3); }
+    });
   });
-  // hover tooltip
-  cv.onmousemove = cv.ontouchstart = e => {
-    const r = cv.getBoundingClientRect(), px = (e.touches ? e.touches[0].clientX : e.clientX) - r.left;
-    const i = Math.max(0, Math.min(n - 1, Math.round((px - L) / pw * (n - 1))));
-    drawChart(cv, times, series, { ...opt, _hover: true });
-    const c2 = cv.getContext('2d'); c2.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c2.strokeStyle = cssVar('--muted'); c2.beginPath(); c2.moveTo(X(i), T); c2.lineTo(X(i), T + ph); c2.stroke();
-    const d = new Date(times[i] * 1000);
-    const lines = [d.toLocaleString('zh-CN', { hour12: false })].concat(series.map(s => `${s.name}: ${s.vals[i] == null ? '-' : fmt(s.vals[i])}`));
-    c2.font = '11px system-ui, sans-serif';
-    const tw = Math.max(...lines.map(l => c2.measureText(l).width)) + 12, th = lines.length * 15 + 6;
-    let tx = X(i) + 8; if (tx + tw > W) tx = X(i) - tw - 8;
-    c2.fillStyle = cssVar('--card'); c2.strokeStyle = cssVar('--border');
-    c2.fillRect(tx, T, tw, th); c2.strokeRect(tx, T, tw, th);
-    lines.forEach((l, j) => { c2.fillStyle = j ? (series[j - 1].color || PALETTE[(j - 1) % PALETTE.length]) : cssVar('--fg'); c2.textAlign = 'left'; c2.fillText(l, tx + 6, T + 15 + j * 15); });
+  // 丢包等标记点：有值时画在线上，无值（超时）时画在底部
+  const bad = cssVar('--bad');
+  (opt.marks || []).forEach(m => {
+    const s = series[m.s]; if (!s || s.hidden) return;
+    const v = s.vals[m.i], x = X(m.i), y = v == null ? T + ph - 3 : Y(v);
+    c.fillStyle = bad; c.globalAlpha = Math.min(1, .45 + (m.w || 0)); c.beginPath(); c.arc(x, y, m.r || 2.6, 0, 7); c.fill(); c.globalAlpha = 1;
+  });
+  cv._chart = { times, series, opt, X, Y, L, R, T, ph, pw, n, fmt, span, col };
+  if (cv._bound) return;
+  cv._bound = true;
+  const hover = e => {
+    const st = cv._chart; if (!st || st.n < 1) return;
+    const r = cv.getBoundingClientRect(), pt = e.touches ? e.touches[0] : e, px = pt.clientX - r.left;
+    const i = Math.max(0, Math.min(st.n - 1, Math.round((px - st.L) / (st.pw || 1) * (st.n - 1))));
+    drawChart(cv, st.times, st.series, st.opt);
+    const c2 = cv.getContext('2d'), x = st.X(i);
+    c2.strokeStyle = cssVar('--muted'); c2.setLineDash([3, 3]); c2.beginPath(); c2.moveTo(x + .5, st.T); c2.lineTo(x + .5, st.T + st.ph); c2.stroke(); c2.setLineDash([]);
+    const lines = [];
+    st.series.forEach((s, k) => {
+      if (s.hidden) return;
+      const v = s.vals[i];
+      if (v != null) { c2.fillStyle = st.col(s, k); c2.strokeStyle = cssVar('--card'); c2.lineWidth = 2; c2.beginPath(); c2.arc(x, st.Y(v), 3.5, 0, 7); c2.fill(); c2.stroke(); }
+      lines.push([st.col(s, k), s.name, v == null ? '-' : (s.fmt || st.fmt)(v)]);
+    });
+    (st.opt.extra || []).forEach(f => { const t = f(i); if (t) lines.push(t); });
+    c2.font = mono;
+    const d0 = new Date(st.times[i] * 1000), head = `${d0.getMonth() + 1}/${d0.getDate()} ` + fmtTime(st.times[i], Math.min(st.span, 86400));
+    const tw = Math.max(c2.measureText(head).width, ...lines.map(l => c2.measureText(l[1] + '  ' + l[2]).width + 14)) + 16, th = 22 + lines.length * 16;
+    const Wc = cv.clientWidth;
+    let tx = x + 10; if (tx + tw > Wc - 2) tx = x - tw - 10; if (tx < 2) tx = 2;
+    c2.fillStyle = cssVar('--card'); c2.strokeStyle = cssVar('--border'); c2.lineWidth = 1;
+    c2.beginPath(); c2.roundRect ? c2.roundRect(tx, st.T, tw, th, 6) : c2.rect(tx, st.T, tw, th); c2.fill(); c2.stroke();
+    c2.textAlign = 'left'; c2.fillStyle = cssVar('--muted'); c2.fillText(head, tx + 8, st.T + 15);
+    lines.forEach((l, j) => {
+      const y = st.T + 31 + j * 16;
+      c2.fillStyle = l[0]; c2.fillRect(tx + 8, y - 7, 8, 3);
+      c2.fillStyle = cssVar('--fg'); c2.textAlign = 'left'; c2.fillText(l[1], tx + 20, y);
+      c2.textAlign = 'right'; c2.fillText(l[2], tx + tw - 8, y);
+    });
   };
-  cv.onmouseleave = () => drawChart(cv, times, series, opt);
+  cv.addEventListener('mousemove', hover);
+  cv.addEventListener('touchstart', hover, { passive: true });
+  cv.addEventListener('touchmove', hover, { passive: true });
+  const leave = () => { const st = cv._chart; if (st) drawChart(cv, st.times, st.series, st.opt); };
+  cv.addEventListener('mouseleave', leave);
+  cv.addEventListener('touchend', () => setTimeout(leave, 1500));
 }
 
 function legend(series) {
