@@ -27,6 +27,7 @@
   },
   "nets": [{"key": "ct", "name": "电信", "ms": 184.7, "avg": 190.2, "loss": 0, "spark": [182.1, 185.0]}],
   "traffic_used": 123456789, "traffic_in": 100000000, "traffic_out": 23456789,
+  "period_up": 23456789, "period_down": 100000000,
   "traffic_quota": 1099511627776, "traffic_mode": "sum", "traffic_reset": 1798732800,
   "expire": "2027-06-01", "days_left": 156, "price": 5, "currency": "USD", "cycle": "月", "remain_value": 25.63, "labels": "2C2G",
   "tags": [{"text": "长期"}, {"text": "500 Mbps", "color": "red"}], "public_remark": "备注"
@@ -87,3 +88,5 @@
 - 后台接口 `/api/admin/*` 需登录 Cookie + 请求头 `X-LP: 1`
 
 > 私有站点模式下，`/api/v1/*` 需要设置 API Token 并携带；`/api/state`、`/api/history` 等前端接口需要登录或分享链接。
+
+`period_up` / `period_down`：当前计费周期（按流量重置日）内的上行 / 下行字节数，与 `traffic_out` / `traffic_in` 相同；`traffic_used` 按 `traffic_mode` 计算，用于配额百分比。`report.net_out_total` / `net_in_total` 是本次开机以来网卡累计。
