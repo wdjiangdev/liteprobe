@@ -8,7 +8,7 @@ let hist = null, state = null, node = null, live = [], histReq = 0;
 let latHide = []; try { latHide = JSON.parse(localStorage.getItem('lp-lat-hide') || '[]'); } catch (e) { }
 $('#themeBtn').onclick = toggleTheme;
 
-const B = (b, d = 2) => { const t = fmtBytes(b, d); return t === '-' ? t : t.replace(/^([\d.]+)([KMGTP]?)B?$/, (m, v, u) => v + ' ' + u + 'B'); };
+const B = (b, d = 2) => d === 2 ? fmtTraffic(b) : (t => t === '-' ? t : t.replace(/^([\d.]+)([KMGTP]?)B?$/, (m, v, u) => v + ' ' + u + 'B'))(fmtBytes(b, d));
 const BS = v => B(v, v >= 1024 * 1024 ? 2 : 1) + '/s';
 const barCls = p => p < 70 ? '' : p < 90 ? 'warn' : 'bad';
 const NET_COLORS = ['#14b8a6', '#f59e0b', '#7c8cff', '#f0605a', '#a78bfa', '#38bdf8'];
@@ -42,8 +42,8 @@ function renderInfo() {
     tile('CPU', `${(r.cpu || 0).toFixed(1)}<small>%</small>`, `${n.cpu_cores || '-'} 核`, r.cpu || 0),
     tile('内存', `${mem.toFixed(1)}<small>%</small>`, `${B(r.mem_used)} / ${B(r.mem_total)}`, mem),
     tile('磁盘', `${disk.toFixed(1)}<small>%</small>`, `${B(r.disk_used)} / ${B(r.disk_total)}`, disk),
-    tile('网络', `<span class="sp-up">↑${BS(r.net_out_rate)}</span>`, `<span class="sp-down">↓ ${BS(r.net_in_rate)}</span>`),
-    tile('本月流量', B(n.traffic_used), q != null ? `配额 ${B(n.traffic_quota, 0)} · ${q.toFixed(1)}%` : `↑ ${B(n.traffic_out)} ↓ ${B(n.traffic_in)}`, q),
+    tile(NET_LABELS.speed, `<span class="sp-up">↑ ${fmtRate(netUD(n, 'speed')[0])}</span>`, `<span class="sp-down">↓ ${fmtRate(netUD(n, 'speed')[1])}</span>`),
+    tile(NET_LABELS.period, udHTML(n, 'period'), q != null ? `配额 ${B(n.traffic_quota, 0)} · ${q.toFixed(1)}%` : '不限量', q),
     tile('负载', `${(+r.load1 || 0).toFixed(2)}`, `${(+r.load5 || 0).toFixed(2)} · ${(+r.load15 || 0).toFixed(2)}（5/15 分）`),
   ].join('');
   const reset = new Date(n.traffic_reset * 1000);
@@ -58,8 +58,8 @@ function renderInfo() {
     sect('硬件', [kv('CPU', `${esc(n.cpu_model || '-')} × ${n.cpu_cores || '-'}`, 'wide'), kv('内存', `<span class="mono">${on ? B(r.mem_total) : '-'}</span>`),
       kv('交换', `<span class="mono">${on ? (r.swap_total ? `${B(r.swap_used)} / ${B(r.swap_total)}（${swap.toFixed(0)}%）` : '未启用') : '-'}</span>`), kv('磁盘', `<span class="mono">${on ? B(r.disk_total) : '-'}</span>`)]),
     sect('网络', [kv('协议栈', yes(n.has_ipv4, 'IPv4') + '　' + yes(n.has_ipv6, 'IPv6')), kv('连接', `<span class="mono">${on ? `TCP ${r.tcp} · UDP ${r.udp}` : '-'}</span>`), kv('进程', `<span class="mono">${on ? r.procs : '-'}</span>`),
-      kv('开机以来', `<span class="mono">${on ? `↑ ${B(r.net_out_total)} ↓ ${B(r.net_in_total)}` : '-'}</span>`),
-      kv('本月流量', `<span class="mono">↑ ${B(n.traffic_out)} ↓ ${B(n.traffic_in)}</span> · 计 <span class="mono">${B(n.traffic_used)}${n.traffic_quota ? ' / ' + B(n.traffic_quota, 0) : ''}</span>（${modes[n.traffic_mode] || '-'}，${reset.toLocaleDateString('zh-CN')} 重置）`, 'wide')]),
+      kv(NET_LABELS.total, udHTML(n, 'total')),
+      kv(NET_LABELS.period, `${udHTML(n, 'period')} · 计 <span class="mono">${B(n.traffic_used)}${n.traffic_quota ? ' / ' + B(n.traffic_quota, 0) : ''}</span>（${modes[n.traffic_mode] || '-'}，${reset.toLocaleDateString('zh-CN')} 重置）`, 'wide')]),
     sect('费用', [kv('续费', `<span class="mono">${priceText(n)}</span>`), kv('到期', n.expire ? `<span class="mono">${esc(n.expire)}</span> · <span class="${ei.c}">${ei.t}</span>` : ei.t || '-'),
       ...(n.remain_value != null ? [kv('剩余价值', `<span class="mono">${esc(moneyStr(n, n.remain_value))}</span><span class="muted">（按剩余 ${Math.max(0, n.days_left)} 天折算）</span>`)] : []),
       kv('流量重置', `<span class="mono">${reset.toLocaleDateString('zh-CN')}</span> · 剩 ${resetDays} 天`),
@@ -92,7 +92,7 @@ function chartDefs() {
     { title: 'CPU', now: on ? (r.cpu || 0).toFixed(1) + '%' : '', unit: '%', max: 100, s: [S('cpu', 'CPU', '#14b8a6', { area: true })] },
     { title: '内存', now: on ? `${B(r.mem_used)} / ${B(r.mem_total)}` : '', unit: '%', max: 100, s: [S('mem', '内存', '#7c8cff', { area: true }), S('swap', '交换', '#f59e0b')] },
     { title: '磁盘', now: on ? `${B(r.disk_used)} / ${B(r.disk_total)}` : '', unit: '%', max: 100, s: [S('disk', '磁盘', '#38bdf8', { area: true })] },
-    { title: '网络速率', now: on ? `<span class="sp-up">↑ ${BS(r.net_out_rate)}</span> <span class="sp-down">↓ ${BS(r.net_in_rate)}</span>` : '', fmt: v => fmtBytes(v, v >= 1024 * 1024 ? 1 : 0) + '/s', s: [S('out', '上传', '#14b8a6', { area: true }), S('in', '下载', '#f59e0b', { area: true })], traffic: true },
+    { title: '网络速率', now: on ? udHTML(node, 'speed') : '', fmt: v => fmtBytes(v, v >= 1024 * 1024 ? 1 : 0) + '/s', s: [S('out', '上传', '#14b8a6', { area: true }), S('in', '下载', '#f59e0b', { area: true })], traffic: true },
     { title: '负载', now: on ? `${(+r.load1).toFixed(2)} · ${(+r.load5).toFixed(2)} · ${(+r.load15).toFixed(2)}` : '', fmt: v => (+v).toFixed(2), s: [S('load', 'load1', '#a78bfa', { area: true })] },
     { title: '连接数', now: on ? `TCP ${r.tcp} · UDP ${r.udp}` : '', fmt: v => Math.round(v) + '', s: [S('tcp', 'TCP', '#14b8a6'), S('udp', 'UDP', '#f0605a')] },
     { title: '进程数', now: on ? r.procs + '' : '', fmt: v => Math.round(v) + '', s: [S('procs', '进程', '#f59e0b', { area: true })] },

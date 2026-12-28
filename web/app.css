@@ -714,3 +714,19 @@ tr.dragging td{background:var(--tint)!important}
 .grp-list .sect-h h3 .ord{margin-right:4px}
 .grp-list>[data-oid].dragging{outline-offset:2px;border-radius:var(--r)}
 @media (max-width:1100px){.ob{width:30px;height:32px;font-size:14px}.drag-h{width:34px;height:34px;font-size:18px}}
+/* 网速 / 本期流量 / 累计：网格与表格同一组件（↑ 上行在前） */
+.ud{display:inline-flex;gap:8px;flex-wrap:wrap;font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.c2 .ud{display:flex;flex-direction:column;gap:2px}
+.c2.tq .ud{flex-direction:row;gap:8px;font-size:11px}
+.kv2.udg{grid-template-columns:auto minmax(0,1fr) minmax(0,1fr)}
+.kv2.udg .ud{display:contents}
+.kv2.udg .ud>span{font:500 12px var(--mono);color:inherit;white-space:nowrap;font-variant-numeric:tabular-nums}
+.kv2.udg .ud>.sp-up{color:var(--accent-ink)}.kv2.udg .ud>.sp-down{color:var(--warn);text-align:right}
+.kv2.udg>span{white-space:nowrap}
+.skud{display:inline-flex;gap:0;margin-left:2px}
+.skud .sk{padding:0 2px;font-size:11px}
+th small{font-size:10px;color:var(--muted);font-weight:400;margin-left:2px}
+.pchips{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.pchip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:999px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+.pchip b{font:600 10.5px var(--mono)}
+.ncb .pchips{margin-top:8px}

@@ -11,6 +11,29 @@ function fmtBytes(b, d = 1) {
   return b.toFixed(i ? d : 0) + u[i];
 }
 const fmtSpeed = b => fmtBytes(b) + '/s';
+
+// ---- 网速与流量：全站唯一的定义（首页网格/表格、总览、节点页共用）----
+// 顺序固定为 ↑ 上行在前、↓ 下行在后；单位与精度统一（两位小数，带空格的 KB/MB/GB）。
+const fmtTraffic = b => { const t = fmtBytes(b, 2); return t === '-' ? t : t.replace(/^([\d.]+)([KMGTP]?)B?$/, (m, v, u) => v + ' ' + u + 'B'); };
+const fmtRate = b => fmtTraffic(b) + '/s';
+const NET_LABELS = { speed: '网速', period: '本期流量', total: '累计(开机以来)' };
+const NET_TITLES = { speed: '当前上传 / 下载速率', period: '当前计费周期内的上行 / 下行（按流量重置日清零）', total: '本次开机以来网卡累计上行 / 下行' };
+// netUD 返回 [上行, 下行]；离线时网速与累计没有数据（null）
+function netUD(n, kind) {
+  const r = n.report || {}, on = n.online && n.report;
+  if (kind === 'speed') return on ? [r.net_out_rate || 0, r.net_in_rate || 0] : null;
+  if (kind === 'total') return on ? [r.net_out_total || 0, r.net_in_total || 0] : null;
+  return [n.period_up ?? n.traffic_out ?? 0, n.period_down ?? n.traffic_in ?? 0];
+}
+const udFmt = kind => kind === 'speed' ? fmtRate : fmtTraffic;
+function udText(n, kind) {
+  const v = netUD(n, kind), f = udFmt(kind);
+  return v ? `↑ ${f(v[0])} · ↓ ${f(v[1])}` : '↑ – · ↓ –';
+}
+function udHTML(n, kind) {
+  const v = netUD(n, kind), f = udFmt(kind);
+  return `<span class="ud" data-ud="${kind}" title="${NET_TITLES[kind]}"><span class="sp-up">↑ ${v ? f(v[0]) : '–'}</span><span class="sp-down">↓ ${v ? f(v[1]) : '–'}</span></span>`;
+}
 function fmtUptime(s) {
   if (!s) return '-';
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);

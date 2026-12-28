@@ -308,7 +308,7 @@ function editNode(n) {
   const nets = ov ? n.nets_override : D.settings.nets;
   dialog(n.id ? '编辑节点：' + n.name : '添加节点', formHTML(NODE_FIELDS(), n) + (n.pending ? formHTML(claimF, n) : '') +
     `<div class="dsect"><label class="chk"><input type="checkbox" id="ovChk" ${ov ? 'checked' : ''}><span>为此节点单独设置三网目标</span></label><div id="ovBox" ${ov ? '' : 'hidden'}>${netRows(nets)}</div>` +
-    (n.id ? `<label class="chk"><input type="checkbox" id="resetTraffic"><span>清零本月流量（当前 ↓${fmtBytes(n.traffic.in, 2)} ↑${fmtBytes(n.traffic.out, 2)}）</span></label>` : '') + '</div>',
+    (n.id ? `<label class="chk"><input type="checkbox" id="resetTraffic"><span>清零本期流量（当前 ↑ ${fmtTraffic(n.traffic.out)} · ↓ ${fmtTraffic(n.traffic.in)}）</span></label>` : '') + '</div>',
     async root => {
       const o = readForm(root, NODE_FIELDS(), { id: n.id, sort: n.sort ?? nextSort(D.nodes) });
       if (n.pending) o.claim_ips = readForm(root, claimF).claim_ips_text.split(/[\s,，;；]+/).filter(Boolean);
@@ -570,7 +570,7 @@ async function dashboard(quiet) {
       ${stat('待接入', d.pending, d.pending ? 'warn' : '', '', '#nodes')}
       ${stat('总数', d.total, '', d.hidden ? `隐藏 ${d.hidden}` : '', '#nodes')}
       ${stat('7 天内到期', exp7.length, exp7.length ? 'warn' : '', `30 天内 ${exp30.length}`)}
-      ${stat('24h 流量', fmtBytes(d.traffic_in + d.traffic_out, 1), '', `↓${fmtBytes(d.traffic_in, 1)} ↑${fmtBytes(d.traffic_out, 1)}`)}
+      ${stat('24h 流量', fmtBytes(d.traffic_in + d.traffic_out, 1), '', `↑ ${fmtTraffic(d.traffic_out)} · ↓ ${fmtTraffic(d.traffic_in)}`)}
     </div>
     <div class="dash">
       <section class="card dz-card"><h3>即将到期 <span class="muted">30 天内</span></h3>${exp30.length ? `<div class="rank">${exp30.map(expRow).join('')}</div>` : '<div class="muted dz">30 天内没有到期的节点</div>'}</section>
