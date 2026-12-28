@@ -81,8 +81,9 @@ const coll = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 function sorted(nodes) {
   const idx = new Map(state.nodes.map((n, i) => [n.id, i]));
   return nodes.slice().sort((a, b) => {
-    if (a.online !== b.online) return a.online ? -1 : 1; // 离线永远在后
+    // 默认排序完全按后台手动顺序（分组顺序 → 节点顺序，服务端已排好）；选了排序字段时离线排在后面
     if (sort.k) {
+      if (a.online !== b.online) return a.online ? -1 : 1;
       const va = sortVal(a, sort.k), vb = sortVal(b, sort.k);
       if (va == null && vb != null) return 1; // 无数据 / 超时排最后
       if (vb == null && va != null) return -1;

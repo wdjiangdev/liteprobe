@@ -697,3 +697,20 @@ a.stat[href]:hover{border-color:var(--accent)}
 .au:has(.bad:not(.tag)) .au-d{grid-column:auto}
 @media (max-width:700px){.au{grid-template-columns:auto 1fr;}.au-t{grid-column:1/-1}.au-d{grid-column:1/-1}.au-ip{grid-column:1/-1;text-align:left}}
 .pager{display:flex;align-items:center;justify-content:center;gap:12px;margin:12px 0}
+/* 手动排序（拖动 + 上移/下移/置顶） */
+.ord{display:inline-flex;align-items:center;gap:2px;flex:none}
+.drag-h,.ob{border:1px solid transparent;background:transparent;color:var(--muted);border-radius:6px;cursor:pointer;font:inherit;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+.drag-h{width:28px;height:30px;font-size:16px;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none}
+.ob{width:24px;height:26px;font-size:13px}
+.drag-h:hover,.ob:hover{background:var(--grid);color:var(--fg);border-color:var(--border)}
+.is-dragging,.is-dragging *{cursor:grabbing!important;-webkit-user-select:none;user-select:none}
+.dragging{opacity:.75;outline:2px dashed var(--accent);outline-offset:-2px;position:relative;z-index:2}
+tr.dragging td{background:var(--tint)!important}
+.atable th.c-ord,.atable td.c-ord{width:1%;white-space:nowrap;padding-left:6px;padding-right:2px}
+.ord-tip{font-size:12px;margin:0 0 10px}
+.grp-sec{margin-bottom:16px}
+.grp-t{display:flex;align-items:center;gap:8px;margin:4px 0 8px}
+.icard-h .ord{margin-left:auto}
+.grp-list .sect-h h3 .ord{margin-right:4px}
+.grp-list>[data-oid].dragging{outline-offset:2px;border-radius:var(--r)}
+@media (max-width:1100px){.ob{width:30px;height:32px;font-size:14px}.drag-h{width:34px;height:34px;font-size:18px}}

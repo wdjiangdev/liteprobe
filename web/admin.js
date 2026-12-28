@@ -53,11 +53,11 @@ const empty = text => `<div class="card empty muted">${text}</div>`;
 
 // Responsive list: a table on wide screens, cards on narrow screens (both rendered, CSS picks one).
 // cols: [label, row => html, className]; card: row => {title, sub, body}; acts: row => buttons html
-function rlist(rows, cols, card, acts, emptyText = '暂无') {
+function rlist(rows, cols, card, acts, emptyText = '暂无', attr = () => '') {
   if (!rows.length) return empty(emptyText);
   const table = `<div class="tablewrap rl-table"><table class="atable"><thead><tr>${cols.map(c => `<th class="${c[2] || ''}">${c[0]}</th>`).join('')}<th class="c-act">操作</th></tr></thead><tbody>
-    ${rows.map(r => `<tr>${cols.map(c => `<td class="${c[2] || ''}">${c[1](r)}</td>`).join('')}<td class="c-act"><div class="acts">${acts(r)}</div></td></tr>`).join('')}</tbody></table></div>`;
-  const cards = `<div class="rl-cards">${rows.map(r => { const c = card(r); return `<div class="card icard"><div class="icard-h">${c.title}</div>${c.sub ? `<div class="icard-sub">${c.sub}</div>` : ''}${c.body || ''}<div class="acts">${acts(r)}</div></div>`; }).join('')}</div>`;
+    ${rows.map(r => `<tr ${attr(r)}>${cols.map(c => `<td class="${c[2] || ''}">${c[1](r)}</td>`).join('')}<td class="c-act"><div class="acts">${acts(r)}</div></td></tr>`).join('')}</tbody></table></div>`;
+  const cards = `<div class="rl-cards">${rows.map(r => { const c = card(r); return `<div class="card icard" ${attr(r)}><div class="icard-h">${c.title}</div>${c.sub ? `<div class="icard-sub">${c.sub}</div>` : ''}${c.body || ''}<div class="acts">${acts(r)}</div></div>`; }).join('')}</div>`;
   return table + cards;
 }
 
@@ -132,12 +132,78 @@ const nodeActs = n => `<button class="btn sm" data-edit="${n.id}">编辑</button
   (n.pending ? '' : `<button class="btn sm" data-mute="${n.id}">${n.mute ? '取消静音' : '静音'}</button>`) + `<button class="btn sm danger" data-del="${n.id}">删除</button>`;
 const selBox = n => `<input type="checkbox" class="nsel" data-nsel="${n.id}" ${SEL.has(n.id) ? 'checked' : ''} aria-label="选择 ${esc(n.name)}">`;
 const nameHTML = n => `${selBox(n)}<span class="dot ${n.pending ? 'pend' : D.online[n.id] ? 'on' : ''}" title="${n.pending ? '待接入' : D.online[n.id] ? '在线' : '离线'}"></span><span class="flag">${flag(n.country || n.info.country)}</span><a class="nm" href="/node?id=${n.id}" title="${esc(n.name)}">${esc(n.name)}</a>`;
+// ---- manual ordering (drag with pointer events — mouse, pen and touch — plus ↑ ↓ ⤒ buttons) ----
+const nextSort = l => (l || []).reduce((m, x) => Math.max(m, (x.sort || 0) + 1), 0);
+const bySort = (a, b) => (a.sort || 0) - (b.sort || 0);
+const sortedGroups = () => D.groups.slice().sort(bySort);
+const ordHTML = x => `<span class="ord"><button type="button" class="drag-h" data-drag="${x.id}" title="按住拖动排序" aria-label="拖动排序">⠿</button>` +
+  `<button type="button" class="ob" data-mv="up" data-id="${x.id}" title="上移" aria-label="上移">↑</button><button type="button" class="ob" data-mv="down" data-id="${x.id}" title="下移" aria-label="下移">↓</button><button type="button" class="ob" data-mv="top" data-id="${x.id}" title="置顶" aria-label="置顶">⤒</button></span>`;
+function moveIn(ids, id, how) {
+  const i = ids.indexOf(id); if (i < 0) return false;
+  const j = how === 'top' ? 0 : how === 'up' ? i - 1 : i + 1;
+  if (j < 0 || j >= ids.length || j === i) return false;
+  ids.splice(i, 1); ids.splice(j, 0, id); return true;
+}
+// full node order: groups in their order, nodes by sort inside each; one group's ids replaced by `ids`
+function nodeOrder(gid, ids) {
+  const all = (D.nodes || []).slice().sort(bySort), gs = sortedGroups(), known = new Set(gs.map(g => g.id));
+  const out = [];
+  for (const g of [...gs, { id: '' }]) {
+    const own = all.filter(n => !n.pending && (g.id ? n.group_id === g.id : !known.has(n.group_id))).map(n => n.id);
+    out.push(...(g.id === gid && ids ? ids : own));
+  }
+  return out.concat(all.filter(n => n.pending).map(n => n.id));
+}
+async function saveOrder(body) {
+  try { await api('/api/admin/order', body); toast('顺序已保存'); } catch (e) { toast('保存失败：' + e.message); }
+  await load();
+}
+function saveNodeOrder(id, box) {
+  const sec = box.closest('.grp-sec'); if (!sec) return;
+  saveOrder({ nodes: nodeOrder(sec.dataset.grp, $$(':scope > [data-oid]', box).map(e => e.dataset.oid)) });
+}
+function moveNode(id, how) {
+  const n = D.nodes.find(x => x.id === id); if (!n) return;
+  const known = D.groups.some(g => g.id === n.group_id), gid = known ? n.group_id : '';
+  const ids = D.nodes.filter(x => !x.pending && (known ? x.group_id === gid : !D.groups.some(g => g.id === x.group_id))).sort(bySort).map(x => x.id);
+  if (moveIn(ids, id, how)) saveOrder({ nodes: nodeOrder(gid, ids) });
+}
+const saveGroupOrder = ids => saveOrder({ groups: ids });
+let DRAGGING = false;
+function bindOrder(root, onDrop) {
+  $$('[data-drag]', root).forEach(h => h.onpointerdown = e => {
+    if (e.button > 0) return;
+    const item = h.closest('[data-oid]'), box = item && item.parentElement; if (!box) return;
+    e.preventDefault(); h.setPointerCapture(e.pointerId); DRAGGING = true;
+    const ids = () => $$(':scope > [data-oid]', box).map(x => x.dataset.oid), before = ids().join();
+    item.classList.add('dragging'); document.body.classList.add('is-dragging');
+    let scroll = 0, timer = setInterval(() => scroll && window.scrollBy(0, scroll), 16);
+    h.onpointermove = ev => {
+      scroll = ev.clientY < 80 ? -10 : ev.clientY > innerHeight - 60 ? 10 : 0;
+      const over = (document.elementFromPoint(ev.clientX, ev.clientY) || document.body).closest('[data-oid]');
+      if (!over || over === item || over.parentElement !== box) return;
+      // move the rows in between instead of the dragged row itself: detaching the
+      // dragged row would drop its pointer capture (and end a touch drag)
+      const kids = [...box.children], i = kids.indexOf(item), j = kids.indexOf(over);
+      if (j > i) kids.slice(i + 1, j + 1).forEach(el => box.insertBefore(el, item));
+      else kids.slice(j, i).reverse().forEach(el => box.insertBefore(el, item.nextSibling));
+    };
+    h.onpointerup = h.onpointercancel = () => {
+      h.onpointermove = h.onpointerup = h.onpointercancel = null; clearInterval(timer); DRAGGING = false;
+      item.classList.remove('dragging'); document.body.classList.remove('is-dragging');
+      if (ids().join() !== before) onDrop(item.dataset.oid, box);
+    };
+  });
+}
 function nodes() {
   const all = (D.nodes || []).slice().sort((a, b) => a.sort - b.sort);
   for (const id of [...SEL]) if (!all.some(n => n.id === id)) SEL.delete(id);
   const list = all.filter(n => !n.pending), pend = all.filter(n => n.pending);
+  const gs = sortedGroups(), known = new Set(gs.map(g => g.id));
+  const secs = [...gs.map(g => [g, list.filter(n => n.group_id === g.id)]), [{ id: '', name: '未分组' }, list.filter(n => !known.has(n.group_id))]].filter(x => x[1].length);
   const on = list.filter(n => D.online[n.id]).length;
   const cols = [
+    ['排序', ordHTML, 'c-ord'],
     ['名称', n => `<div class="cell-name">${nameHTML(n)}</div><div class="tags">${nodeTags(n)}</div>`, 'c-name'],
     ['分组', n => `<span class="tag">${esc(groupName(n.group_id))}</span>`, 'c-grp'],
     ['系统', n => `<span class="osv" title="${esc(osText(n))}">${osIcon(n.info.os)}<span>${esc(osInfo(n.info.os).short)}${n.info.arch ? ' · ' + esc(n.info.arch) : ''}</span></span>`, 'c-os'],
@@ -146,13 +212,15 @@ function nodes() {
     ['状态', seenText, 'c-seen'],
   ];
   const card = n => ({
-    title: `${nameHTML(n)}<span class="tag">${esc(groupName(n.group_id))}</span>`,
+    title: `${nameHTML(n)}<span class="spacer"></span>${ordHTML(n)}`,
     sub: (n.info.os || n.info.arch ? `<span>${esc(osText(n))}</span>` : '') + (n.info.version ? `<span>v${esc(n.info.version)}</span>` : '') + `<span>${seenText(n)}</span>`,
     body: `<div class="tags">${nodeTags(n)}</div>` + (n.info.ipv4 || n.info.ipv6 ? `<details class="ips"><summary>IP 地址</summary>${ipsHTML(n)}</details>` : ''),
   });
   $('#pane').innerHTML = `<div class="phead"><div><h2>节点</h2><p class="muted">共 ${list.length} 台，在线 ${on} 台${pend.length ? `，<b class="warn">待接入 ${pend.length} 台</b>` : ''}。所有机器可以跑同一条「批量安装命令」：公网 IP 匹配到待接入节点就自动认领，否则按主机名新建。</p></div>
     <div class="phead-acts"><button class="btn" id="batchCmd">批量安装命令</button><button class="btn primary" id="addNode">+ 添加节点</button></div></div>` +
-    batchBar() + rlist(list, cols, card, nodeActs, pend.length ? '还没有已接入的节点，在待接入节点的机器上运行批量安装命令' : '还没有节点，点「添加节点」生成安装命令') +
+    batchBar() + (list.length ? `<p class="muted ord-tip">拖动 ⠿ 或用 ↑ ↓ ⤒ 调整顺序（在分组内），首页默认按此顺序显示；分组顺序在「分组」页调整。</p>` +
+      secs.map(([g, ns]) => `<div class="grp-sec" data-grp="${esc(g.id)}">${secs.length > 1 || gs.length > 1 ? `<h3 class="stitle grp-t">${esc(g.name)} <span class="tag">${ns.length}</span></h3>` : ''}${rlist(ns, cols, card, nodeActs, '', n => `data-oid="${n.id}"`)}</div>`).join('')
+      : empty(pend.length ? '还没有已接入的节点，在待接入节点的机器上运行批量安装命令' : '还没有节点，点「添加节点」生成安装命令')) +
     (pend.length ? `<div class="section pend-sec"><div class="phead"><div><h3 class="stitle">待接入 <span class="tag warn">${pend.length}</span></h3>
       <p class="muted">从其他面板导入、还没有 Agent 连上的节点：不在首页显示、不告警。机器跑批量安装命令后按公网 IP（或 <code>--name 节点名</code>）自动认领，保留名称、计费和标签；也可以用节点自己的「安装命令」直接绑定。</p></div></div>` +
       rlist(pend, [
@@ -174,6 +242,8 @@ function nodes() {
   });
   $$('[data-copyip]').forEach(b => b.onclick = () => copy(b.dataset.copyip));
   bindBatch();
+  bindOrder($('#pane'), (id, box) => saveNodeOrder(id, box));
+  $$('[data-mv]').forEach(b => b.onclick = () => moveNode(b.dataset.id, b.dataset.mv));
 }
 const claimHTML = n => (n.claim_ips || []).length ? (n.claim_ips.length === 1 ? `<code>${esc(n.claim_ips[0])}</code>` : `<code>${esc(n.claim_ips[0])}</code> <span class="muted">等 ${n.claim_ips.length} 个</span>`) : '<span class="muted">未知（可用 --name 认领）</span>';
 
@@ -205,7 +275,7 @@ function showCmd(n) {
 }
 
 const NODE_FIELDS = () => [
-  ['name', '名称'], ['group_id', '分组', 'select', D.groups.map(g => [g.id, g.name])], ['sort', '排序（小在前）', 'number'],
+  ['name', '名称'], ['group_id', '分组', 'select', D.groups.map(g => [g.id, g.name])],
   ['country', '国家代码覆盖（如 HK，留空自动）'],
   ['expire', '到期日', 'date'], ['price', '价格（-1 = 免费）', 'number'], ['currency', '币种', 'select', Object.keys(CUR).map(k => [k, `${k} ${CUR[k]}`])],
   ['cycle', '计费周期（用于折算剩余价值）', 'select', [['', '-'], ...CYCLES.map(c => [c, cycleLabel(c)])]],
@@ -240,7 +310,7 @@ function editNode(n) {
     `<div class="dsect"><label class="chk"><input type="checkbox" id="ovChk" ${ov ? 'checked' : ''}><span>为此节点单独设置三网目标</span></label><div id="ovBox" ${ov ? '' : 'hidden'}>${netRows(nets)}</div>` +
     (n.id ? `<label class="chk"><input type="checkbox" id="resetTraffic"><span>清零本月流量（当前 ↓${fmtBytes(n.traffic.in, 2)} ↑${fmtBytes(n.traffic.out, 2)}）</span></label>` : '') + '</div>',
     async root => {
-      const o = readForm(root, NODE_FIELDS(), { id: n.id });
+      const o = readForm(root, NODE_FIELDS(), { id: n.id, sort: n.sort ?? nextSort(D.nodes) });
       if (n.pending) o.claim_ips = readForm(root, claimF).claim_ips_text.split(/[\s,，;；]+/).filter(Boolean);
       o.nets_override = $('#ovChk', root).checked ? readNets($('#ovBox', root)) : [];
       if ($('#resetTraffic', root) && $('#resetTraffic', root).checked) o.traffic = { period_start: -1 };
@@ -251,13 +321,16 @@ function editNode(n) {
 
 // ---- groups ----
 function groups() {
-  $('#pane').innerHTML = pageHead('分组', '首页按分组筛选；每个分组有一条注册命令，可批量安装 Agent。', ['addGroup', '+ 添加分组']) +
-    D.groups.map(g => sect(`${esc(g.name)} <span class="tag">${D.nodes.filter(n => n.group_id === g.id).length} 个节点</span>`, `排序 ${g.sort}`,
+  const gs = sortedGroups();
+  $('#pane').innerHTML = pageHead('分组', '首页按分组筛选，默认按这里的顺序显示（拖动 ⠿ 或用 ↑ ↓ ⤒ 调整）；每个分组有一条注册命令，可批量安装 Agent。', ['addGroup', '+ 添加分组']) +
+    `<div class="grp-list">${gs.map(g => `<div data-oid="${g.id}">` + sect(`${ordHTML(g)}${esc(g.name)} <span class="tag">${D.nodes.filter(n => n.group_id === g.id).length} 个节点</span>`, '',
       `<label>批量安装（自动注册到此分组，节点名取主机名）</label><pre>${esc(installCmd(g.reg_token))}</pre>`,
-      `<button class="btn sm primary" data-copy="${esc(installCmd(g.reg_token))}">复制命令</button><button class="btn sm" data-edit="${g.id}">编辑</button><button class="btn sm" data-reset="${g.id}">重置注册 token</button><button class="btn sm danger" data-del="${g.id}">删除</button>`)).join('');
-  const F = [['name', '名称'], ['sort', '排序', 'number']];
-  $('#addGroup').onclick = () => dialog('添加分组', formHTML(F, {}), r => act('/api/admin/group', readForm(r, F)));
-  $$('[data-edit]').forEach(b => b.onclick = () => { const g = D.groups.find(x => x.id === b.dataset.edit); dialog('编辑分组', formHTML(F, g), r => act('/api/admin/group', readForm(r, F, { id: g.id }))); });
+      `<button class="btn sm primary" data-copy="${esc(installCmd(g.reg_token))}">复制命令</button><button class="btn sm" data-edit="${g.id}">编辑</button><button class="btn sm" data-reset="${g.id}">重置注册 token</button><button class="btn sm danger" data-del="${g.id}">删除</button>`) + '</div>').join('')}</div>`;
+  bindOrder($('#pane'), (id, box) => saveGroupOrder($$(':scope > [data-oid]', box).map(e => e.dataset.oid)));
+  $$('[data-mv]').forEach(b => b.onclick = () => { const ids = gs.map(g => g.id); if (moveIn(ids, b.dataset.id, b.dataset.mv)) saveGroupOrder(ids); });
+  const F = [['name', '名称']];
+  $('#addGroup').onclick = () => dialog('添加分组', formHTML(F, {}), r => act('/api/admin/group', readForm(r, F, { sort: nextSort(D.groups) })));
+  $$('[data-edit]').forEach(b => b.onclick = () => { const g = D.groups.find(x => x.id === b.dataset.edit); dialog('编辑分组', formHTML(F, g), r => act('/api/admin/group', readForm(r, F, { id: g.id, sort: g.sort }))); });
   $$('[data-reset]').forEach(b => b.onclick = () => { const g = D.groups.find(x => x.id === b.dataset.reset); confirm('重置后旧的注册命令失效（已注册节点不受影响），继续？') && act('/api/admin/group', { ...g, reg_token: 'reset' }); });
   $$('[data-del]').forEach(b => b.onclick = () => confirm('删除分组？其中节点会移到第一个分组。') && act('/api/admin/group/delete', { id: b.dataset.del }, '已删除'));
   $$('[data-copy]').forEach(b => b.onclick = () => copy(b.dataset.copy));
@@ -815,5 +888,6 @@ load();
 setInterval(() => {
   const f = document.activeElement;
   if (tab === 'dashboard' && !document.hidden && !$('#dlg').open) { dashboard(true); return; }
+  if (DRAGGING) return;
   if (tab === 'nodes' && !$('#dlg').open && !(f && f.matches && f.matches('input,select,textarea')) && !$('details.ips[open]')) load();
 }, 10000);
