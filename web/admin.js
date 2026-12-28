@@ -22,7 +22,7 @@ function fieldHTML([k, label, type = 'text', opts], v) {
   if (type === 'select') return `<div class="fld"><label>${label}</label><select name="${k}">${opts.map(([ov, ol]) => `<option value="${esc(ov)}" ${String(v) === String(ov) ? 'selected' : ''}>${esc(ol)}</option>`).join('')}</select></div>`;
   if (type === 'checks') return `<div class="fld wide"><label>${label}</label><div class="chks">${opts.map(([ov, ol]) => `<label class="chk"><input type="checkbox" name="${k}" value="${esc(ov)}" ${(v || []).includes(ov) ? 'checked' : ''}><span>${esc(ol)}</span></label>`).join('') || '<span class="muted">暂无可选项</span>'}</div></div>`;
   if (type === 'textarea') return `<div class="fld wide"><label>${label}</label><textarea name="${k}" rows="3">${esc(v ?? '')}</textarea></div>`;
-  return `<div class="fld${type === 'number' || type === 'date' ? ' half' : ''}"><label>${label}</label><input name="${k}" type="${type}" value="${esc(v ?? '')}" ${type === 'number' ? 'step="any" inputmode="decimal"' : ''} ${opts && opts.ph ? `placeholder="${esc(opts.ph)}"` : ''} ${type === 'password' ? 'autocomplete="off"' : ''}></div>`;
+  return `<div class="fld${type === 'number' || type === 'date' ? ' half' : ''}${opts && opts.wide ? ' wide' : ''}"><label>${label}</label><input name="${k}" type="${type}" value="${esc(v ?? '')}" ${type === 'number' ? 'step="any" inputmode="decimal"' : ''} ${opts && opts.ph ? `placeholder="${esc(opts.ph)}"` : ''} ${type === 'password' ? 'autocomplete="off"' : ''}></div>`;
 }
 function formHTML(fields, obj) {
   const checks = fields.filter(f => f[2] === 'check'), rest = fields.filter(f => f[2] !== 'check');
@@ -98,6 +98,8 @@ function nodeTags(n) {
   if (n.mute) t += '<span class="tag warn">静音</span>';
   if (n.no_update) t += '<span class="tag">禁止更新</span>';
   if (n.nets_override && n.nets_override.length) t += '<span class="tag">自定义三网</span>';
+  if (n.tags) t += n.tags.split(/[;；,，\n]/).map(x => x.trim()).filter(Boolean).map(x => { const m = x.match(/^(.*?)\s*<([a-z]+)>$/i); return m ? tagHTML(m[1], m[2].toLowerCase()) : tagHTML(x, 'indigo'); }).join('');
+  if (n.remark) t += `<span class="tag" title="${esc(n.remark)}">📝 私有备注</span>`;
   if (n.expire) {
     const d = Math.ceil((new Date(n.expire + 'T00:00:00') - Date.now()) / 864e5);
     if (!isNaN(d)) t += `<span class="tag ${d < 0 ? 'bad' : d <= 7 ? 'warn' : ''}">${d < 0 ? '已过期' : '剩 ' + d + ' 天'}</span>`;
@@ -118,7 +120,7 @@ function nodes() {
     rlist(list, [
       ['名称', n => `<div class="cell-name">${nameHTML(n)}</div><div class="tags">${nodeTags(n)}</div>`, 'c-name'],
       ['分组', n => `<span class="tag">${esc(groupName(n.group_id))}</span>`, 'c-grp'],
-      ['系统', n => `<span title="${esc(osText(n))}">${esc(osText(n))}</span>`, 'c-os'],
+      ['系统', n => `<span class="osv" title="${esc(osText(n))}">${osIcon(n.info.os)}<span>${esc(osInfo(n.info.os).short)}${n.info.arch ? ' · ' + esc(n.info.arch) : ''}</span></span>`, 'c-os'],
       ['版本', n => n.info.version ? 'v' + esc(n.info.version) : '-', 'c-ver'],
       ['IP', ipsHTML, 'c-ip'],
       ['状态', seenText, 'c-seen'],
@@ -152,6 +154,9 @@ const NODE_FIELDS = () => [
   ['expire', '到期日', 'date'], ['price', '价格', 'number'], ['currency', '币种', 'select', [['CNY', 'CNY ¥'], ['USD', 'USD $'], ['EUR', 'EUR €'], ['HKD', 'HKD'], ['JPY', 'JPY'], ['GBP', 'GBP']]],
   ['cycle', '周期', 'select', [['', '-'], ['月', '月付'], ['季', '季付'], ['半年', '半年付'], ['年', '年付'], ['两年', '两年付'], ['三年', '三年付'], ['永久', '永久']]],
   ['labels', '配置标签（如 2C2G 40G）'],
+  ['tags', '首页标签（分号分隔；末尾加 &lt;red&gt; &lt;green&gt; &lt;blue&gt; &lt;orange&gt; &lt;purple&gt; &lt;gray&gt; 等可设颜色；价格与剩余天数会自动显示）', 'text', { ph: '长期;免费/月<green>;500 Mbps<red>', wide: true }],
+  ['public_remark', '公开备注（首页显示）', 'textarea'],
+  ['remark', '私有备注（仅后台可见，不会公开）', 'textarea'],
   ['reset_day', '流量重置日（1-31）', 'number'], ['quota_gb', '月流量配额 GB（0=不限）', 'number'],
   ['mode', '流量计量', 'select', [['sum', '入+出'], ['max', '取大'], ['out', '仅出站'], ['in', '仅入站']]],
   ['hidden', '隐藏（仅登录可见）', 'check'], ['mute', '告警静音', 'check'], ['no_update', '禁止自动更新', 'check'],
@@ -288,7 +293,7 @@ function alerts() {
 // ---- settings ----
 const SET_SECTIONS = [
   ['站点', '', [['site_title', '站点标题'], ['base_url', '公开访问地址（用于安装命令，留空自动识别）', 'text', { ph: 'https://probe.example.com' }], ['timezone', '时区（流量重置/到期计算）']]],
-  ['Agent', '', [['report_interval', 'Agent 上报间隔（秒）', 'number'], ['auto_update', 'Agent 自动更新', 'check'], ['geo_lookup', '自动识别国家（调用 ip-api.com / ipinfo.io）', 'check']]],
+  ['Agent', '', [['report_interval', 'Agent 上报间隔（秒）', 'number'], ['auto_update', 'Agent 自动更新', 'check'], ['geo_lookup', '自动识别国家/地区并显示国旗（调用 ip-api.com / country.is / ipinfo.io；节点里手动填写的国家代码优先）', 'check']]],
   ['公开 API', '只读 JSON：<code>/api/v1/nodes</code>、<code>/api/v1/nodes/{id}</code>、<code>/api/v1/nodes/{id}/history?range=24h|7d|30d</code>、<code>/api/v1/services</code>。设置了 Token 时需带 <code>?token=</code> 或 <code>Authorization: Bearer</code>。不包含 IP 与隐藏节点。', [['api_token', '公开 API Token（留空则 /api/v1 无需 token）']]],
 ];
 const SET_FIELDS = SET_SECTIONS.flatMap(s => s[2]);

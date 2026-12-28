@@ -11,13 +11,13 @@ function renderRanges() {
 
 function renderInfo() {
   const n = node, r = n.report || {};
-  document.title = n.name + ' - ' + state.title; $('#title').textContent = flag(n.country) + ' ' + n.name;
+  document.title = n.name + ' - ' + state.title; $('#title').innerHTML = flag(n.country) + ' ' + esc(n.name);
   const reset = new Date(n.traffic_reset * 1000);
   const modes = { in: '仅入站', out: '仅出站', max: '取大', sum: '入+出' };
   const row = (k, v) => `<span>${k}</span><b>${v}</b>`;
   $('#info').innerHTML = `<div class="kv" style="grid-template-columns:auto 1fr auto 1fr;gap:4px 14px">
     ${row('状态', n.online ? '<span class="ok">在线</span> · ' + fmtUptime(r.uptime) : '<span class="bad">离线</span> · ' + fmtAgo(n.last_seen))}
-    ${row('系统', esc(n.os || '-') + ' · ' + esc(n.arch || '') + ' · ' + esc(n.virt || ''))}
+    ${row('系统', osIcon(n.os, 16) + ' ' + esc(n.os || '-') + ' · ' + esc(n.arch || '') + ' · ' + esc(n.virt || ''))}
     ${row('CPU', esc(n.cpu_model || '-') + ' × ' + (n.cpu_cores || '-'))}
     ${row('网络', (n.has_ipv4 ? 'IPv4 ✓ ' : 'IPv4 ✗ ') + (n.has_ipv6 ? 'IPv6 ✓' : 'IPv6 ✗'))}
     ${row('内存', n.online ? `${fmtBytes(r.mem_used)} / ${fmtBytes(r.mem_total)} · 交换 ${fmtBytes(r.swap_used)} / ${fmtBytes(r.swap_total)}` : '-')}
@@ -29,6 +29,8 @@ function renderInfo() {
     ${row('到期', n.expire ? `${esc(n.expire)}（${n.days_left < 0 ? '已过期' : '剩 ' + n.days_left + ' 天'}）` : '-')}
     ${row('价格', n.price ? `${CUR[n.currency] || esc(n.currency)}${n.price}${n.cycle ? ' / ' + esc(n.cycle) : ''}` : '-')}
     ${n.labels ? row('配置', esc(n.labels)) : ''}
+    ${(n.tags || []).length ? row('标签', n.tags.map(t => tagHTML(t.text, t.color || 'indigo')).join(' ')) : ''}
+    ${n.public_remark ? row('备注', esc(n.public_remark)) : ''}
   </div>`;
 }
 
