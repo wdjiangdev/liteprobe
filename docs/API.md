@@ -28,7 +28,7 @@
   "nets": [{"key": "ct", "name": "电信", "ms": 184.7, "avg": 190.2, "loss": 0, "spark": [182.1, 185.0]}],
   "traffic_used": 123456789, "traffic_in": 100000000, "traffic_out": 23456789,
   "traffic_quota": 1099511627776, "traffic_mode": "sum", "traffic_reset": 1798732800,
-  "expire": "2027-06-01", "days_left": 156, "price": 5, "currency": "USD", "cycle": "月", "labels": "2C2G",
+  "expire": "2027-06-01", "days_left": 156, "price": 5, "currency": "USD", "cycle": "月", "remain_value": 25.63, "labels": "2C2G",
   "tags": [{"text": "长期"}, {"text": "500 Mbps", "color": "red"}], "public_remark": "备注"
 }]
 ```
@@ -42,6 +42,8 @@
 | `nets[].spark` | 最近约 60 次探测的延迟（`-1` 为丢包），用于迷你走势图 |
 | `traffic_*` | 本计费周期流量（字节），`traffic_reset` 为下次重置时间（Unix 秒） |
 | `days_left` | 距到期天数（未设置到期日时不返回） |
+| `cycle` | 计费周期：`月` `季` `半年` `年` `两年` `三年` `五年` `一次性`（旧数据的「永久」按一次性处理） |
+| `remain_value` | 剩余价值 = 价格 × 剩余天数 ÷ 周期天数（一个月按 365.25/12 天），币种同 `currency`；已过期为 0；免费、一次性、未设到期日或未知周期时不返回 |
 | `country` | ISO 国家/地区代码：后台手动填写优先，否则按 Agent 公网 IP 自动识别；国旗图片 `GET /flags/{cc}.svg` |
 | `tags` / `public_remark` | 后台设置的公开标签（`color` 为 red/orange/yellow/green/teal/blue/indigo/purple/pink/gray，可省略）与公开备注。私有备注、IP、令牌永远不会出现在公开接口里 |
 

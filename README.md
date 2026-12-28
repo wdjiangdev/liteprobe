@@ -110,6 +110,7 @@ LiteProbe 参考了以下优秀项目的思路（未复制其代码）：
 - [cppla/ServerStatus](https://github.com/cppla/ServerStatus)（MIT）— 三网 TCP 测速与丢包窗口、首页三网列
 - [zdz/ServerStatus-Rust](https://github.com/zdz/ServerStatus-Rust)（Apache-2.0）— 默认三网测速点、HTTP/WebSocket 上报可走 CF、one-touch 安装
 - [komari-monitor/komari](https://github.com/komari-monitor/komari) 与 [komari-agent](https://github.com/komari-monitor/komari-agent)（MIT）— 服务端下发探测任务、Go 单文件 Agent + WebSocket
+- [Ethan2258/monitor-theme-Glyphscape（字景）](https://github.com/Ethan2258/monitor-theme-Glyphscape)（MIT）— 首页表格两行单元格、卡片三网心跳条、到期与剩余价值、状态筛选与 Ctrl+K 搜索等信息布局思路（仅借鉴排版，配色与代码为自有）
 
 内置素材：
 
