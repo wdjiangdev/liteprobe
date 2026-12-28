@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -82,10 +83,11 @@ func (s *Server) lookupCountry(nodeID, ip string) {
 	if ip == "" {
 		return
 	}
-	if _, busy := geoBusy.LoadOrStore(nodeID, struct{}{}); busy {
+	key := fmt.Sprintf("%p/%s", s, nodeID)
+	if _, busy := geoBusy.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
-	defer geoBusy.Delete(nodeID)
+	defer geoBusy.Delete(key)
 	cc := ""
 	for _, p := range geoProviders {
 		if c := strings.ToUpper(strings.TrimSpace(p(ip))); ccRe.MatchString(c) {

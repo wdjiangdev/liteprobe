@@ -97,6 +97,7 @@ func TestGeoAddrSkipsPrivate(t *testing.T) {
 // contain the private remark or any IP address.
 func TestPublicStateDoesNotLeakPrivateData(t *testing.T) {
 	s, ts := newTestServer(t)
+	t.Cleanup(func() { time.Sleep(100 * time.Millisecond) }) // let the async save after registration finish before TempDir cleanup
 	reg := s.store.D.Groups[0].RegToken
 	_, w := dialAgent(t, ts, proto.Hello{Token: reg, Hostname: "n", MachineID: "m", Version: "0.1.0", IPv4: "203.0.113.77", IPv6: "2001:db8::77"})
 	s.store.mu.Lock()
