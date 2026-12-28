@@ -1,5 +1,6 @@
 'use strict';
-let D = null, tab = location.hash.slice(1) || 'nodes';
+let D = null, tab = location.hash.slice(1) || 'dashboard';
+const SEL = new Set(); // node ids selected for batch actions
 $('#themeBtn').onclick = toggleTheme;
 
 function toast(msg) {
@@ -61,14 +62,27 @@ function rlist(rows, cols, card, acts, emptyText = '暂无') {
 }
 
 // ---- auth ----
+const QS = new URLSearchParams(location.search);
+if (QS.get('private')) $('#privNote').hidden = false;
 $('#loginForm').onsubmit = async e => {
   e.preventDefault();
-  try { await api('/api/login', { password: $('#pw').value }); $('#pw').value = ''; await load(); }
-  catch (err) { $('#loginErr').textContent = err.message; }
+  $('#loginErr').textContent = '';
+  const r = await fetch('/api/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-LP': '1' },
+    body: JSON.stringify({ password: $('#pw').value, code: $('#otp').value.trim() }) });
+  let j = {}; try { j = await r.json(); } catch (err) { }
+  if (r.ok) {
+    $('#pw').value = ''; $('#otp').value = '';
+    const next = QS.get('next');
+    if (QS.get('private')) { location.href = next && /^\/(?!\/)/.test(next) ? next : '/'; return; }
+    await load(); return;
+  }
+  if (j.need_totp) { $('#otpBox').hidden = false; $('#otp').focus(); }
+  $('#loginErr').textContent = j.need_totp && !$('#otp').value ? '' : (j.error || 'HTTP ' + r.status);
 };
 $('#logoutBtn').onclick = async () => { await api('/api/logout', {}); location.reload(); };
 
-const TABS = [['nodes', '节点', '🖥'], ['groups', '分组', '🗂'], ['nets', '三网目标', '📶'], ['services', '服务监控', '🩺'], ['pings', '延迟任务', '⏱'], ['alerts', '告警', '🔔'], ['settings', '设置', '⚙️']];
+const TABS = [['dashboard', '仪表盘', '📊'], ['nodes', '节点', '🖥'], ['groups', '分组', '🗂'], ['nets', '三网目标', '📶'], ['services', '服务监控', '🩺'], ['pings', '延迟任务', '⏱'],
+  ['notify', '通知', '🔔'], ['site', '站点', '🌐'], ['security', '账号安全', '🔐'], ['audit', '操作日志', '📜'], ['data', '数据', '🗄'], ['settings', '设置', '⚙️']];
 function renderNav() {
   $('#tabs').innerHTML = TABS.map(([k, v, ic]) => `<a href="#${k}" class="nav-i ${k === tab ? 'on' : ''}" data-t="${k}"><span class="nav-ic" aria-hidden="true">${ic}</span>${v}</a>`).join('') +
     `<div class="nav-foot muted">LiteProbe v${esc(D.version)}</div>`;
@@ -78,13 +92,14 @@ function renderNav() {
   });
   const on = $('#tabs .nav-i.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
-function render() { ({ nodes, groups, nets, services, pings, alerts, settings })[tab](); }
+function render() { ({ dashboard, nodes, groups, nets, services, pings, notify, site, security, audit, data: dataPage, settings })[tab](); }
 async function load() {
   try { D = await api('/api/admin/data'); } catch (e) {
     $('#login').hidden = false; $('#app').hidden = true; $('#logoutBtn').hidden = true; return;
   }
   $('#login').hidden = true; $('#app').hidden = false; $('#logoutBtn').hidden = false;
-  if (!TABS.some(t => t[0] === tab)) tab = 'nodes';
+  if (tab === 'alerts') tab = 'notify';
+  if (!TABS.some(t => t[0] === tab)) tab = 'dashboard';
   $('#ver').textContent = 'v' + D.version;
   renderNav(); render();
 }
@@ -99,6 +114,7 @@ function nodeTags(n) {
   if (n.hidden) t += '<span class="tag">隐藏</span>';
   if (n.mute) t += '<span class="tag warn">静音</span>';
   if (n.no_update) t += '<span class="tag">禁止更新</span>';
+  if (n.auto_renew) t += '<span class="tag ok-t" title="到期后按计费周期自动顺延">自动续费</span>';
   if (n.nets_override && n.nets_override.length) t += '<span class="tag">自定义三网</span>';
   if (n.tags) t += n.tags.split(/[;；,，\n]/).map(x => x.trim()).filter(Boolean).map(x => { const m = x.match(/^(.*?)\s*<([a-z]+)>$/i); return m ? tagHTML(m[1], m[2].toLowerCase()) : tagHTML(x, 'indigo'); }).join('');
   if (n.remark) t += `<span class="tag" title="${esc(n.remark)}">📝 私有备注</span>`;
@@ -114,9 +130,11 @@ const ipBtn = ip => ip ? `<button type="button" class="ip" data-copyip="${esc(ip
 const ipsHTML = n => (ipBtn(n.info.ipv4) + ipBtn(n.info.ipv6)) || '<span class="muted">-</span>';
 const nodeActs = n => `<button class="btn sm" data-edit="${n.id}">编辑</button><button class="btn sm" data-cmd="${n.id}">安装命令</button>` +
   (n.pending ? '' : `<button class="btn sm" data-mute="${n.id}">${n.mute ? '取消静音' : '静音'}</button>`) + `<button class="btn sm danger" data-del="${n.id}">删除</button>`;
-const nameHTML = n => `<span class="dot ${n.pending ? 'pend' : D.online[n.id] ? 'on' : ''}" title="${n.pending ? '待接入' : D.online[n.id] ? '在线' : '离线'}"></span><span class="flag">${flag(n.country || n.info.country)}</span><a class="nm" href="/node?id=${n.id}" title="${esc(n.name)}">${esc(n.name)}</a>`;
+const selBox = n => `<input type="checkbox" class="nsel" data-nsel="${n.id}" ${SEL.has(n.id) ? 'checked' : ''} aria-label="选择 ${esc(n.name)}">`;
+const nameHTML = n => `${selBox(n)}<span class="dot ${n.pending ? 'pend' : D.online[n.id] ? 'on' : ''}" title="${n.pending ? '待接入' : D.online[n.id] ? '在线' : '离线'}"></span><span class="flag">${flag(n.country || n.info.country)}</span><a class="nm" href="/node?id=${n.id}" title="${esc(n.name)}">${esc(n.name)}</a>`;
 function nodes() {
   const all = (D.nodes || []).slice().sort((a, b) => a.sort - b.sort);
+  for (const id of [...SEL]) if (!all.some(n => n.id === id)) SEL.delete(id);
   const list = all.filter(n => !n.pending), pend = all.filter(n => n.pending);
   const on = list.filter(n => D.online[n.id]).length;
   const cols = [
@@ -134,7 +152,7 @@ function nodes() {
   });
   $('#pane').innerHTML = `<div class="phead"><div><h2>节点</h2><p class="muted">共 ${list.length} 台，在线 ${on} 台${pend.length ? `，<b class="warn">待接入 ${pend.length} 台</b>` : ''}。所有机器可以跑同一条「批量安装命令」：公网 IP 匹配到待接入节点就自动认领，否则按主机名新建。</p></div>
     <div class="phead-acts"><button class="btn" id="batchCmd">批量安装命令</button><button class="btn primary" id="addNode">+ 添加节点</button></div></div>` +
-    rlist(list, cols, card, nodeActs, pend.length ? '还没有已接入的节点，在待接入节点的机器上运行批量安装命令' : '还没有节点，点「添加节点」生成安装命令') +
+    batchBar() + rlist(list, cols, card, nodeActs, pend.length ? '还没有已接入的节点，在待接入节点的机器上运行批量安装命令' : '还没有节点，点「添加节点」生成安装命令') +
     (pend.length ? `<div class="section pend-sec"><div class="phead"><div><h3 class="stitle">待接入 <span class="tag warn">${pend.length}</span></h3>
       <p class="muted">从其他面板导入、还没有 Agent 连上的节点：不在首页显示、不告警。机器跑批量安装命令后按公网 IP（或 <code>--name 节点名</code>）自动认领，保留名称、计费和标签；也可以用节点自己的「安装命令」直接绑定。</p></div></div>` +
       rlist(pend, [
@@ -155,6 +173,7 @@ function nodes() {
     act('/api/admin/node', { ...n, mute: !n.mute, traffic: {} }, n.mute ? '已取消静音' : '已静音');
   });
   $$('[data-copyip]').forEach(b => b.onclick = () => copy(b.dataset.copyip));
+  bindBatch();
 }
 const claimHTML = n => (n.claim_ips || []).length ? (n.claim_ips.length === 1 ? `<code>${esc(n.claim_ips[0])}</code>` : `<code>${esc(n.claim_ips[0])}</code> <span class="muted">等 ${n.claim_ips.length} 个</span>`) : '<span class="muted">未知（可用 --name 认领）</span>';
 
@@ -196,7 +215,8 @@ const NODE_FIELDS = () => [
   ['remark', '私有备注（仅后台可见，不会公开）', 'textarea'],
   ['reset_day', '流量重置日（1-31）', 'number'], ['quota_gb', '月流量配额 GB（0=不限）', 'number'],
   ['mode', '流量计量', 'select', [['sum', '入+出'], ['max', '取大'], ['out', '仅出站'], ['in', '仅入站']]],
-  ['hidden', '隐藏（仅登录可见）', 'check'], ['mute', '告警静音', 'check'], ['no_update', '禁止自动更新', 'check'],
+  ['offline_grace', '离线告警宽限（秒，0 = 按通知规则）', 'number'],
+  ['hidden', '隐藏（仅登录可见）', 'check'], ['mute', '告警静音', 'check'], ['no_update', '禁止自动更新', 'check'], ['auto_renew', '自动续费（到期后按计费周期顺延到期日）', 'check'],
 ];
 // three-network targets editor: one row per line, stacks into a small card on phones
 function netRows(list) {
@@ -306,33 +326,9 @@ function pings() {
   $$('[data-del]').forEach(b => b.onclick = () => confirm('删除该任务？') && act('/api/admin/pingtask/delete', { id: b.dataset.del }, '已删除'));
 }
 
-// ---- alerts ----
-const ALERT_SECTIONS = [
-  ['通知渠道', '至少填一个渠道；保存后可发送测试通知。', [['telegram_token', 'Telegram Bot Token', 'password'], ['telegram_chat', 'Telegram Chat ID'], ['webhook_url', 'Webhook URL（POST JSON）'], ['enabled', '启用告警', 'check']]],
-  ['离线与资源', '阈值填 0 关闭对应告警。', [['offline_sec', '离线判定（秒）', 'number'], ['cpu', 'CPU 阈值 %（0 关闭）', 'number'], ['mem', '内存阈值 %', 'number'], ['disk', '硬盘阈值 %', 'number'], ['res_minutes', '资源持续（分钟）', 'number']]],
-  ['三网线路', '', [['loss', '三网丢包阈值 %', 'number'], ['latency', '三网延迟阈值 ms', 'number'], ['net_minutes', '线路持续（分钟）', 'number']]],
-  ['流量、续费与证书', '', [['traffic_pct', '流量达配额 %', 'number'], ['renew_days', '到期前提醒（天）', 'number'], ['ssl_days', 'SSL 到期前提醒（天）', 'number'], ['cooldown_min', '持续告警重复间隔（分钟，0=不重复）', 'number']]],
-];
-const ALERT_FIELDS = ALERT_SECTIONS.flatMap(s => s[2]);
-const KINDS = { offline: '离线', cpu: 'CPU', mem: '内存', disk: '硬盘', net: '线路', traffic: '流量', renew: '续费', service: '服务', ssl: '证书', test: '测试' };
-function alerts() {
-  const a = D.settings.alert;
-  const evs = (D.events || []).slice().reverse();
-  const tm = e => new Date(e.time * 1000).toLocaleString('zh-CN', { hour12: false });
-  $('#pane').innerHTML = pageHead('告警', '单节点静音在「节点」里设置。') +
-    `<div id="alertForm">${ALERT_SECTIONS.map(([t, d, f]) => sect(t, d, formHTML(f, a))).join('')}</div>
-    <div class="savebar"><button class="btn primary" id="saveAlert">保存</button><button class="btn" id="testAlert">发送测试通知</button></div>
-    <div class="section"><h3 class="stitle">最近告警</h3>${evs.length ? `<div class="evs">${evs.map(e => `<div class="ev"><div class="ev-h"><span class="tag">${esc(KINDS[e.kind] || e.kind)}</span><b>${esc(e.title)}</b><span class="spacer"></span><span class="muted">${tm(e)}</span></div>${e.message ? `<div class="ev-m">${esc(e.message)}</div>` : ''}</div>`).join('')}</div>` : empty('暂无告警')}</div>`;
-  $('#saveAlert').onclick = () => act('/api/admin/settings', { alert: readForm($('#alertForm'), ALERT_FIELDS, D.settings.alert) });
-  $('#testAlert').onclick = async () => {
-    await api('/api/admin/settings', { alert: readForm($('#alertForm'), ALERT_FIELDS, D.settings.alert) }).catch(() => { });
-    act('/api/admin/alert/test', {}, '测试通知已发送');
-  };
-}
-
 // ---- settings ----
 const SET_SECTIONS = [
-  ['站点', '', [['site_title', '站点标题'], ['base_url', '公开访问地址（用于安装命令，留空自动识别）', 'text', { ph: 'https://probe.example.com' }], ['timezone', '时区（流量重置/到期计算）']]],
+  ['站点', '站点描述、私有站点与分享链接在「站点」页。', [['site_title', '站点标题'], ['base_url', '公开访问地址（用于安装命令，留空自动识别）', 'text', { ph: 'https://probe.example.com' }], ['timezone', '时区（流量重置/到期计算）']]],
   ['Agent', '', [['report_interval', 'Agent 上报间隔（秒）', 'number'], ['auto_update', 'Agent 自动更新', 'check'], ['geo_lookup', '自动识别国家/地区并显示国旗（调用 ip-api.com / country.is / ipinfo.io；节点里手动填写的国家代码优先）', 'check']]],
   ['公开 API', '只读 JSON：<code>/api/v1/nodes</code>、<code>/api/v1/nodes/{id}</code>、<code>/api/v1/nodes/{id}/history?range=24h|7d|30d</code>、<code>/api/v1/services</code>。设置了 Token 时需带 <code>?token=</code> 或 <code>Authorization: Bearer</code>。不包含 IP 与隐藏节点。', [['api_token', '公开 API Token（留空则 /api/v1 无需 token）']]],
 ];
@@ -341,12 +337,8 @@ function settings() {
   $('#pane').innerHTML = pageHead('设置', `当前版本 v${esc(D.version)}`) +
     `<div id="setForm">${SET_SECTIONS.map(([t, d, f]) => sect(t, d, formHTML(f, D.settings))).join('')}</div>
     <div class="savebar"><button class="btn primary" id="saveSet">保存设置</button></div>` +
-    backupSect() + komariSect() +
-    sect('修改密码', '修改后需要重新登录。', `<div class="form" id="pwForm">
-      <div class="fld"><label>原密码</label><input type="password" name="old" autocomplete="current-password"></div><div class="fld"><label>新密码（≥8 位）</label><input type="password" name="new" autocomplete="new-password"></div></div>`,
-      '<button class="btn primary" id="savePw">修改密码</button>');
+    backupSect() + komariSect();
   $('#saveSet').onclick = () => act('/api/admin/settings', readForm($('#setForm'), SET_FIELDS));
-  $('#savePw').onclick = () => act('/api/admin/password', { old: $('[name=old]').value, new: $('[name=new]').value }, '密码已修改，请重新登录').then(ok => ok && location.reload());
   bindBackup(); bindKomari();
 }
 
@@ -474,10 +466,354 @@ function bindKomari() {
   $('[name=dup]').onchange = () => KM && renderKomari();
 }
 
+// ---- shared bits for the v0.2.1 pages ----
+const tmFull = ts => ts ? new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false }) : '-';
+const pctBar = (v, cls) => `<span class="mbar"><i class="${cls || lvl(v, 70, 90)}" style="width:${Math.max(0, Math.min(100, v)).toFixed(1)}%"></i></span>`;
+const nodeLink = (id, name, cc) => `<a class="rk-name" href="/node?id=${encodeURIComponent(id)}" title="${esc(name)}"><span class="flag">${flag(cc)}</span><span class="nm">${esc(name)}</span></a>`;
+function download(name, text, type = 'text/plain') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: type + ';charset=utf-8' })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+const EVENT_KINDS = { offline: '上下线', cpu: 'CPU', mem: '内存', disk: '硬盘', loss: '丢包', latency: '延迟', net: '线路', traffic: '流量', renew: '到期', service: '服务', ssl: '证书', test: '测试' };
+const evList = evs => evs.length ? `<div class="evs">${evs.map(e => `<div class="ev ev-${esc(e.state)}"><div class="ev-h"><span class="tag ${e.state === 'resolved' ? 'ok-t' : e.state ? 'bad' : ''}">${esc(EVENT_KINDS[e.kind] || e.kind)}</span><b>${esc(e.title)}</b><span class="spacer"></span><span class="muted num">${tmFull(e.time)}</span></div>${e.message ? `<div class="ev-m">${esc(e.message)}</div>` : ''}</div>`).join('')}</div>` : empty('暂无告警');
+
+// ---- dashboard ----
+let DASH = null;
+async function dashboard(quiet) {
+  if (!quiet) $('#pane').innerHTML = pageHead('仪表盘', '节点状态、到期、流量与线路质量一览，每 10 秒刷新。') + '<div class="card empty muted">加载中…</div>';
+  try { DASH = await api('/api/admin/dashboard'); } catch (e) { if (!quiet) $('#pane').innerHTML = pageHead('仪表盘') + `<div class="card bad">${esc(e.message)}</div>`; return; }
+  if (tab !== 'dashboard') return;
+  const d = DASH;
+  const exp7 = (d.expiring || []).filter(x => x.days <= 7), exp30 = d.expiring || [];
+  const stat = (label, v, cls, sub, href) => `<a class="stat ${cls || ''}" ${href ? `href="${href}"` : ''}><span class="stat-l">${label}</span><b class="num">${v}</b>${sub ? `<span class="stat-s">${sub}</span>` : ''}</a>`;
+  const rank = (list, fmt, bar) => list && list.length ? `<div class="rank">${list.map((x, i) => `<div class="rk"><span class="rk-i num">${i + 1}</span>${nodeLink(x.id, x.name, x.country)}${bar ? pctBar(x.value) : ''}<span class="rk-v num">${fmt(x.value)}</span></div>`).join('')}</div>` : '<div class="muted dz">暂无数据</div>';
+  const expRow = x => `<div class="rk">${nodeLink(x.id, x.name, x.country)}<span class="rk-x">${x.auto_renew ? '<span class="tag ok-t">自动续费</span>' : ''}${x.price > 0 ? `<span class="muted num">${esc(moneyStr(x, x.price))}${x.cycle ? '/' + esc(normCycle(x.cycle)) : ''}</span>` : ''}</span><span class="rk-v num ${x.days < 0 ? 'bad' : x.days <= 7 ? 'warn' : ''}">${x.days < 0 ? '已过期 ' + (-x.days) + ' 天' : x.days === 0 ? '今天到期' : x.days + ' 天'}</span></div>`;
+  const nets = (d.nets || []).map(x => `<div class="rk">${nodeLink(x.id, x.name, x.country)}<span class="tag">${esc(x.line || x.key)}</span><span class="rk-v num"><span class="${latLvl(x.avg)}">${x.avg < 0 ? '超时' : Math.round(x.avg) + 'ms'}</span> · <span class="${lossLvl(x.loss)}">${(+x.loss).toFixed(0)}%</span></span></div>`).join('');
+  $('#pane').innerHTML = pageHead('仪表盘', '节点状态、到期、流量与线路质量一览，每 10 秒刷新。') +
+    `<div class="stats">
+      ${stat('在线', d.online, 'ok', d.total ? Math.round(d.online * 100 / d.total) + '%' : '', '#nodes')}
+      ${stat('离线', d.offline, d.offline ? 'bad' : '', '', '#nodes')}
+      ${stat('待接入', d.pending, d.pending ? 'warn' : '', '', '#nodes')}
+      ${stat('总数', d.total, '', d.hidden ? `隐藏 ${d.hidden}` : '', '#nodes')}
+      ${stat('7 天内到期', exp7.length, exp7.length ? 'warn' : '', `30 天内 ${exp30.length}`)}
+      ${stat('24h 流量', fmtBytes(d.traffic_in + d.traffic_out, 1), '', `↓${fmtBytes(d.traffic_in, 1)} ↑${fmtBytes(d.traffic_out, 1)}`)}
+    </div>
+    <div class="dash">
+      <section class="card dz-card"><h3>即将到期 <span class="muted">30 天内</span></h3>${exp30.length ? `<div class="rank">${exp30.map(expRow).join('')}</div>` : '<div class="muted dz">30 天内没有到期的节点</div>'}</section>
+      <section class="card dz-card"><h3>三网最差线路 <span class="muted">丢包优先</span></h3>${nets ? `<div class="rank">${nets}</div>` : '<div class="muted dz">暂无数据</div>'}</section>
+      <section class="card dz-card"><h3>CPU Top 5</h3>${rank(d.cpu_top, v => v.toFixed(1) + '%', true)}</section>
+      <section class="card dz-card"><h3>内存 Top 5</h3>${rank(d.mem_top, v => v.toFixed(1) + '%', true)}</section>
+      <section class="card dz-card"><h3>24h 流量 Top 5</h3>${rank(d.traffic_top, v => fmtBytes(v, 1), false)}</section>
+      <section class="card dz-card"><h3>最近告警</h3>${(d.events || []).length ? `<div class="rank">${d.events.slice().reverse().map(e => `<div class="rk rk-ev"><span class="tag ${e.state === 'resolved' ? 'ok-t' : 'bad'}">${esc(EVENT_KINDS[e.kind] || e.kind)}</span><span class="rk-msg" title="${esc(e.message)}">${esc(e.message || e.title)}</span><span class="rk-v muted num">${fmtAgo(e.time)}</span></div>`).join('')}</div>` : '<div class="muted dz">暂无告警</div>'}</section>
+    </div>`;
+}
+
+// ---- nodes: batch actions ----
+function batchBar() {
+  return `<div class="batchbar card" id="batchBar"><label class="chk"><input type="checkbox" id="selAll"><span>全选</span></label><b class="num" id="selN"></b>
+    <div class="bb-acts" id="bbActs"><select id="bbGroup" aria-label="移动到分组"><option value="">移动到分组…</option>${D.groups.map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select>
+    <button class="btn sm" data-op="hide">隐藏</button><button class="btn sm" data-op="unhide">取消隐藏</button><button class="btn sm" data-op="mute">静音</button><button class="btn sm" data-op="unmute">取消静音</button>
+    <button class="btn sm" data-op="renew_on">开启自动续费</button><button class="btn sm" data-op="renew_off">关闭自动续费</button><button class="btn sm" data-op="export">导出 CSV</button><button class="btn sm danger" data-op="delete">删除</button>
+    <button class="btn sm ghost" id="bbClear">取消选择</button></div></div>`;
+}
+function syncSel() {
+  const ids = (D.nodes || []).map(n => n.id);
+  $$('[data-nsel]').forEach(c => c.checked = SEL.has(c.dataset.nsel));
+  $('#selN').textContent = SEL.size ? `已选 ${SEL.size} 台` : '多选节点可批量操作';
+  $('#bbActs').hidden = !SEL.size;
+  $('#selAll').checked = SEL.size > 0 && ids.every(id => SEL.has(id));
+  $('#selAll').indeterminate = SEL.size > 0 && !$('#selAll').checked;
+}
+const CSV_COLS = [['name', '名称'], ['group', '分组'], ['country', '国家'], ['online', '在线'], ['pending', '待接入'], ['hidden', '隐藏'], ['mute', '静音'], ['os', '系统'], ['arch', '架构'],
+  ['ipv4', 'IPv4'], ['ipv6', 'IPv6'], ['version', 'Agent 版本'], ['expire', '到期'], ['auto_renew', '自动续费'], ['price', '价格'], ['currency', '币种'], ['cycle', '周期'], ['quota_gb', '流量配额GB'],
+  ['labels', '配置'], ['tags', '标签'], ['public_remark', '公开备注'], ['remark', '私有备注']];
+function toCSV(rows) {
+  const cell = v => { v = typeof v === 'boolean' ? (v ? '是' : '否') : String(v ?? ''); return /[",\n\r]/.test(v) || /^[=+\-@]/.test(v) ? '"' + v.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"' : v; };
+  return '\ufeff' + [CSV_COLS.map(c => c[1]).join(','), ...rows.map(r => CSV_COLS.map(c => cell(r[c[0]])).join(','))].join('\r\n');
+}
+async function batch(op, extra = {}) {
+  const ids = [...SEL];
+  if (!ids.length) return;
+  if (op === 'delete' && !confirm(`确定删除选中的 ${ids.length} 个节点？历史数据也会删除，无法撤销。`)) return;
+  try {
+    const r = await api('/api/admin/nodes/batch', { ids, op, ...extra });
+    if (op === 'export') { download(`liteprobe-nodes-${new Date().toISOString().slice(0, 10)}.csv`, toCSV(r.nodes), 'text/csv'); toast(`已导出 ${r.nodes.length} 个节点`); return; }
+    if (op === 'delete') SEL.clear();
+    toast(`已处理 ${r.count} 个节点`); await load();
+  } catch (e) { toast('失败：' + e.message); }
+}
+function bindBatch() {
+  $$('[data-nsel]').forEach(c => c.onchange = () => { c.checked ? SEL.add(c.dataset.nsel) : SEL.delete(c.dataset.nsel); syncSel(); });
+  $('#selAll').onchange = e => { (D.nodes || []).forEach(n => e.target.checked ? SEL.add(n.id) : SEL.delete(n.id)); syncSel(); };
+  $('#bbClear').onclick = () => { SEL.clear(); syncSel(); };
+  $('#bbGroup').onchange = e => { if (e.target.value) batch('move', { group_id: e.target.value }); };
+  $$('#bbActs [data-op]').forEach(b => b.onclick = () => batch(b.dataset.op));
+  syncSel();
+}
+
+// ---- notifications ----
+const RULES = [
+  ['offline', '上下线', '离线超过', '秒', false, '节点断开超过该时长发送离线通知，回来时发送恢复；节点可单独设置宽限秒数'],
+  ['cpu', 'CPU', '使用率 ≥', '%', true], ['mem', '内存', '使用率 ≥', '%', true], ['disk', '硬盘', '使用率 ≥', '%', true],
+  ['loss', '三网丢包', '丢包率 ≥', '%', true], ['latency', '三网延迟', '平均延迟 ≥', 'ms', true],
+  ['traffic', '流量配额', '本月已用 ≥', '%', false, '仅对设置了月流量配额的节点生效'], ['renew', '到期提醒', '到期前', '天', false, '每天最多提醒一次'],
+  ['service', '服务故障', '连续失败', '次', false], ['ssl', 'SSL 证书', '到期前', '天', false, '每天最多提醒一次'],
+];
+const CH_TYPES = {
+  telegram: ['Telegram', [['token', 'Bot Token', 'password'], ['chat', 'Chat ID']]],
+  webhook: ['Webhook', [['url', 'URL（POST JSON：event / title / text）', 'text', { wide: true }]]],
+  bark: ['Bark', [['token', 'Device Key', 'password'], ['url', '服务器（留空用 https://api.day.app）']]],
+  smtp: ['邮件 SMTP', [['host', 'SMTP 服务器'], ['port', '端口（留空按加密方式 587/465/25）', 'number'], ['tls', '加密', 'select', [['starttls', 'STARTTLS'], ['ssl', 'SSL/TLS'], ['none', '不加密']]],
+    ['user', '用户名'], ['pass', '密码 / 授权码', 'password'], ['from', '发件人（留空同用户名）'], ['to', '收件人（多个用逗号分隔）', 'text', { wide: true }]]],
+  wecom: ['企业微信', [['url', '群机器人 Webhook 地址', 'text', { wide: true }]]],
+  dingtalk: ['钉钉', [['url', '机器人 Webhook 地址', 'text', { wide: true }], ['secret', '加签密钥（可选）', 'password']]],
+  feishu: ['飞书', [['url', '机器人 Webhook 地址', 'text', { wide: true }], ['secret', '签名校验密钥（可选）', 'password']]],
+};
+const TPL_VARS = [['title', '标题（🔴 告警 / 🟢 恢复）'], ['message', '事件内容'], ['node', '节点名'], ['kind', '类型'], ['state', '状态'], ['site', '站点标题'], ['time', '时间']];
+let AL = null;
+function renderTpl(tpl, e) { return tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => k in e ? e[k] : m); }
+function chanSummary(c) {
+  if (c.type === 'smtp') return [c.host, c.to].filter(Boolean).join(' → ');
+  if (c.type === 'telegram') return c.chat ? 'Chat ' + c.chat : '';
+  if (c.url) { try { return new URL(c.url).host; } catch (e) { return ''; } }
+  return c.type === 'bark' ? 'api.day.app' : '';
+}
+function notify() {
+  AL = JSON.parse(JSON.stringify(D.settings.alert || {}));
+  AL.channels = AL.channels || []; AL.rules = AL.rules || {};
+  const chans = AL.channels;
+  const ruleRow = ([k, label, cond, unit, dur, hint]) => {
+    const r = AL.rules[k] || {};
+    return `<div class="rule ${r.enabled ? '' : 'off'}" data-rule="${k}">
+      <label class="chk rule-n"><input type="checkbox" name="enabled" ${r.enabled ? 'checked' : ''}><span><b>${label}</b>${hint ? `<small class="muted">${hint}</small>` : ''}</span></label>
+      <div class="rule-c"><span class="muted">${cond}</span><input name="threshold" type="number" step="any" inputmode="decimal" value="${esc(r.threshold ?? '')}" aria-label="${label}阈值"><span class="muted">${unit}</span></div>
+      <div class="rule-c">${dur ? `<span class="muted">持续</span><input name="minutes" type="number" inputmode="numeric" value="${esc(r.minutes ?? 0)}" aria-label="${label}持续分钟"><span class="muted">分钟</span>` : '<span class="muted">—</span>'}</div>
+      <div class="rule-ch">${chans.length ? chans.map(c => `<label class="chip"><input type="checkbox" name="ch" value="${esc(c.id)}" ${(r.channels || []).includes(c.id) ? 'checked' : ''}><span>${esc(c.name)}</span></label>`).join('') : '<span class="muted">先添加渠道</span>'}</div>
+      <label class="chk rule-r"><input type="checkbox" name="recover" ${r.no_recover ? '' : 'checked'}><span>恢复通知</span></label>
+    </div>`;
+  };
+  $('#pane').innerHTML = pageHead('通知', '按事件设置阈值、持续时间和发送渠道；单个节点可在「节点 → 编辑」里静音或设置离线宽限。') +
+    sect('总开关', '', `<div class="form" id="alGlobal">${fieldHTML(['cooldown_min', '仍在告警时重复提醒间隔（分钟，0 = 不重复）', 'number'], AL.cooldown_min)}</div>
+      <div class="chks">${fieldHTML(['enabled', '启用通知', 'check'], AL.enabled)}</div>`) +
+    sect('通知渠道', '每个渠道可单独测试；规则不选渠道时发送到全部已启用渠道。',
+      chans.length ? `<div class="chans">${chans.map(c => `<div class="chan ${c.enabled ? '' : 'off'}"><span class="tag">${esc((CH_TYPES[c.type] || [c.type])[0])}</span><b class="nm">${esc(c.name)}</b><span class="muted trunc">${esc(chanSummary(c))}</span>${c.enabled ? '' : '<span class="tag">已停用</span>'}<span class="spacer"></span>
+        <span class="acts"><button class="btn sm" data-test="${esc(c.id)}">测试</button><button class="btn sm" data-chedit="${esc(c.id)}">编辑</button><button class="btn sm danger" data-chdel="${esc(c.id)}">删除</button></span></div>`).join('')}</div>` : '<p class="muted">还没有通知渠道。</p>',
+      `<button class="btn primary" id="addChan">+ 添加渠道</button>`) +
+    sect('事件规则', '阈值、持续时间与渠道。资源和三网规则需在持续时间内一直超过阈值才发送，避免抖动误报。',
+      `<div class="rules" id="rules"><div class="rule rule-head"><span>事件</span><span>阈值</span><span>持续</span><span>渠道（不选 = 全部）</span><span>恢复</span></div>${RULES.map(ruleRow).join('')}</div>`) +
+    sect('消息模板', '可用变量：' + TPL_VARS.map(([k, v]) => `<code title="${v}">{{${k}}}</code>`).join(' '),
+      `<div class="form" id="alTpl"><div class="fld wide"><label>标题</label><input name="title_tpl" value="${esc(AL.title_tpl || '')}"></div>
+       <div class="fld wide"><label>正文</label><textarea name="body_tpl" rows="3">${esc(AL.body_tpl || '')}</textarea></div></div>
+       <div class="tpl-prev"><div class="muted">预览</div><pre id="tplPrev"></pre></div>`) +
+    `<div class="savebar"><button class="btn primary" id="saveAlert">保存通知设置</button></div>
+    <div class="section"><h3 class="stitle">最近通知</h3>${evList((D.events || []).slice().reverse())}</div>`;
+  const prev = () => {
+    const e = { title: '🔴 告警', message: '[示例节点] CPU 使用率 95% ≥ 90%（持续 5 分钟）', node: '示例节点', kind: 'CPU', state: '告警', site: D.settings.site_title || 'LiteProbe', time: new Date().toLocaleString('zh-CN', { hour12: false }) };
+    $('#tplPrev').textContent = renderTpl($('[name=title_tpl]').value, e) + '\n' + renderTpl($('[name=body_tpl]').value, e);
+  };
+  $('#alTpl').oninput = prev; prev();
+  $$('.rule[data-rule] [name=enabled]').forEach(c => c.onchange = () => c.closest('.rule').classList.toggle('off', !c.checked));
+  $('#saveAlert').onclick = () => saveAlert('已保存');
+  $('#addChan').onclick = () => editChan({ type: 'telegram', enabled: true });
+  $$('[data-chedit]').forEach(b => b.onclick = () => editChan(chans.find(c => c.id === b.dataset.chedit)));
+  $$('[data-chdel]').forEach(b => b.onclick = () => { if (!confirm('删除该渠道？')) return; AL.channels = chans.filter(c => c.id !== b.dataset.chdel); saveAlert('已删除'); });
+  $$('[data-test]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api('/api/admin/alert/test', { channel: b.dataset.test }); toast('测试消息已发送'); } catch (e) { toast('发送失败：' + e.message); }
+    b.disabled = false;
+  });
+}
+function readAlert() {
+  const a = { ...AL, ...readForm($('#alGlobal'), [['cooldown_min', '', 'number']]), enabled: $('[name=enabled]', $('#alGlobal').parentElement).checked };
+  Object.assign(a, readForm($('#alTpl'), [['title_tpl'], ['body_tpl']]));
+  a.rules = {};
+  $$('.rule[data-rule]').forEach(el => {
+    const k = el.dataset.rule;
+    a.rules[k] = { enabled: $('[name=enabled]', el).checked, threshold: +$('[name=threshold]', el).value || 0, minutes: $('[name=minutes]', el) ? +$('[name=minutes]', el).value || 0 : 0,
+      channels: $$('[name=ch]:checked', el).map(c => c.value), no_recover: !$('[name=recover]', el).checked };
+  });
+  return a;
+}
+async function saveAlert(msg) { await act('/api/admin/settings', { alert: readAlert() }, msg); }
+function chanFields(type) { return [['name', '名称'], ...(CH_TYPES[type] || [, []])[1]]; }
+function editChan(c) {
+  c = { ...c };
+  const body = () => `<div class="form"><div class="fld"><label>类型</label><select id="chType">${Object.entries(CH_TYPES).map(([k, v]) => `<option value="${k}" ${k === c.type ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></div></div>
+    <div id="chF">${formHTML(chanFields(c.type), c)}</div><div class="chks">${fieldHTML(['enabled', '启用', 'check'], c.enabled)}</div>
+    <div class="acts"><button type="button" class="btn" id="chTest">用当前填写发送测试</button><span id="chTestRes" class="muted"></span></div>`;
+  dialog(c.id ? '编辑渠道' : '添加渠道', body(), async root => {
+    const o = { ...c, ...readForm(root, chanFields(c.type)), type: c.type, enabled: $('[name=enabled]', root).checked };
+    if (!o.name) o.name = CH_TYPES[o.type][0];
+    if (c.id) AL.channels = AL.channels.map(x => x.id === c.id ? o : x); else AL.channels.push(o);
+    await saveAlert('渠道已保存');
+  });
+  const bind = () => {
+    $('#chType').onchange = e => { Object.assign(c, readForm($('#dlgBody'), chanFields(c.type))); c.type = e.target.value; $('#chF').innerHTML = formHTML(chanFields(c.type), c); };
+    $('#chTest').onclick = async () => {
+      const o = { ...c, ...readForm($('#dlgBody'), chanFields(c.type)), type: c.type };
+      $('#chTestRes').textContent = '发送中…';
+      try { await api('/api/admin/alert/test', { ch: o }); $('#chTestRes').innerHTML = '<span class="ok">✓ 已发送</span>'; } catch (e) { $('#chTestRes').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+    };
+  };
+  bind();
+}
+
+// ---- site ----
+const SITE_FIELDS = [['site_title', '站点标题'], ['site_desc', '站点描述（搜索引擎与分享卡片显示）', 'text', { wide: true }],
+  ['favicon', '网站图标 URL（https:// 或 /path，留空用默认）', 'text', { wide: true, ph: 'https://example.com/favicon.png' }],
+  ['header_html', '自定义 Header HTML（插入公开页面顶部）', 'textarea'], ['footer_html', '自定义 Footer HTML（插入公开页面底部，可放备案号、统计代码）', 'textarea']];
+function site() {
+  const st = D.settings, now = Date.now() / 1000;
+  const shares = (st.shares || []).filter(s => !s.expires || s.expires > now);
+  const shareURL = s => `${D.base_url}/?share=${encodeURIComponent(s.token)}`;
+  $('#pane').innerHTML = pageHead('站点', '公开页面的外观与访问控制。公开页面与公开接口从不显示 IP。') +
+    sect('外观', '', `<div id="siteForm">${formHTML(SITE_FIELDS, st)}</div>`, '<button class="btn primary" id="saveSite">保存</button>') +
+    sect('访问控制', '私有站点：首页、节点页和公开接口都需要登录或分享链接；公开 API 设置了 Token 时仍可凭 Token 访问。',
+      `<label class="chk big"><input type="checkbox" id="privChk" ${st.private ? 'checked' : ''}><span>私有站点${st.private ? ' <span class="tag warn">已开启</span>' : ''}</span></label>`) +
+    sect('分享链接', '给不登录的人临时查看私有站点（只读，权限与公开访客相同）。到期或撤销后立即失效。',
+      shares.length ? `<div class="shares">${shares.map(s => `<div class="share"><div class="share-h"><b>${esc(s.name || '未命名')}</b><span class="muted">${s.expires ? '有效至 ' + tmFull(s.expires) : '永久有效'}</span><span class="muted">创建于 ${tmFull(s.created)}</span></div>
+        <div class="share-u"><code class="trunc">${esc(shareURL(s))}</code><span class="acts"><button class="btn sm" data-scopy="${esc(shareURL(s))}">复制</button><button class="btn sm danger" data-sdel="${esc(s.token)}">撤销</button></span></div></div>`).join('')}</div>`
+        : '<p class="muted">还没有分享链接。</p>', '<button class="btn primary" id="addShare">+ 创建分享链接</button>');
+  $('#saveSite').onclick = () => act('/api/admin/settings', readForm($('#siteForm'), SITE_FIELDS));
+  $('#privChk').onchange = e => {
+    if (e.target.checked && !confirm('开启后未登录的访客将无法查看首页和节点页，确定开启私有站点？')) { e.target.checked = false; return; }
+    act('/api/admin/settings', { private: e.target.checked }, e.target.checked ? '已开启私有站点' : '已关闭私有站点');
+  };
+  $$('[data-scopy]').forEach(b => b.onclick = () => copy(b.dataset.scopy));
+  $$('[data-sdel]').forEach(b => b.onclick = () => confirm('撤销后该链接立即失效，继续？') && act('/api/admin/share/delete', { token: b.dataset.sdel }, '已撤销'));
+  $('#addShare').onclick = () => dialog('创建分享链接', `<div class="form"><div class="fld"><label>名称（备注给谁）</label><input name="name" maxlength="50"></div>
+    <div class="fld"><label>有效期</label><select name="hours"><option value="1">1 小时</option><option value="24" selected>1 天</option><option value="168">7 天</option><option value="720">30 天</option><option value="0">永久</option></select></div></div>
+    ${st.private ? '' : '<p class="warn">当前站点是公开的，分享链接只在开启私有站点后才有意义。</p>'}`, async root => {
+    try {
+      const r = await api('/api/admin/share', { name: $('[name=name]', root).value.trim(), hours: +$('[name=hours]', root).value });
+      copy(r.url); await load();
+    } catch (e) { toast('失败：' + e.message); }
+  }, '创建并复制');
+}
+
+// ---- account security ----
+function uaShort(ua) {
+  if (!ua) return '未知设备';
+  const b = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /curl|Go-http|python/i.test(ua) ? '脚本' : '浏览器';
+  const o = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return b + (o ? ' · ' + o : '');
+}
+async function security() {
+  const st = D.settings;
+  $('#pane').innerHTML = pageHead('账号安全', '管理员密码、两步验证与登录设备。忘记密码或丢失验证器时，可在服务器上执行 <code>liteprobe passwd --data 数据目录 --password 新密码 --reset-2fa</code>（先停止服务）。') +
+    sect('修改密码', '需要输入当前密码；修改后其他设备会退出登录，本设备保持登录。', `<div class="form" id="pwForm">
+      <div class="fld"><label>当前密码</label><input type="password" name="old" autocomplete="current-password"></div>
+      <div class="fld"><label>新密码（至少 8 位）</label><input type="password" name="new" autocomplete="new-password"></div>
+      <div class="fld"><label>再次输入新密码</label><input type="password" name="new2" autocomplete="new-password"></div></div>`, '<button class="btn primary" id="savePw">修改密码</button>') +
+    sect(`两步验证 ${st.totp_enabled ? '<span class="tag ok-t">已开启</span>' : '<span class="tag">未开启</span>'}`, '登录时除密码外还需输入验证器 App（Google Authenticator、1Password、Authy 等）生成的 6 位动态码。',
+      st.totp_enabled ? `<p>剩余备用码 <b class="num">${st.totp_backup_left}</b> 个${st.totp_backup_left <= 3 ? ' <span class="warn">（快用完了，关闭后重新开启可生成新的备用码）</span>' : ''}。</p>` : '<div id="totpBox"></div>',
+      st.totp_enabled ? '<button class="btn danger" id="totpOff">关闭两步验证</button>' : '<button class="btn primary" id="totpOn">开启两步验证</button>') +
+    sect('登录会话', '每次登录生成一个会话，7 天有效。不认识的设备可以立即撤销。', '<div id="sessBox" class="muted">加载中…</div>', '<button class="btn danger" id="revokeOthers">退出其他所有设备</button>');
+  $('#savePw').onclick = async () => {
+    const f = $('#pwForm'), o = $('[name=old]', f).value, n = $('[name=new]', f).value;
+    if (n !== $('[name=new2]', f).value) { toast('两次输入的新密码不一致'); return; }
+    try { const r = await api('/api/admin/password', { old: o, new: n }); toast(`密码已修改${r.revoked ? `，已退出其他 ${r.revoked} 个设备` : ''}`); security(); } catch (e) { toast('失败：' + e.message); }
+  };
+  if ($('#totpOn')) $('#totpOn').onclick = totpSetup;
+  if ($('#totpOff')) $('#totpOff').onclick = () => dialog('关闭两步验证', '<div class="form"><div class="fld wide"><label>输入管理员密码确认</label><input type="password" name="password" autocomplete="current-password"></div></div>',
+    root => act('/api/admin/totp/disable', { password: $('[name=password]', root).value }, '两步验证已关闭'), '关闭');
+  $('#revokeOthers').onclick = async () => { if (!confirm('退出除本设备外的所有登录？')) return; const r = await api('/api/admin/sessions/revoke', { all: true }).catch(e => (toast('失败：' + e.message), null)); if (r) { toast(`已退出 ${r.revoked} 个设备`); loadSessions(); } };
+  loadSessions();
+}
+async function loadSessions() {
+  const box = $('#sessBox'); if (!box) return;
+  let r; try { r = await api('/api/admin/sessions'); } catch (e) { box.textContent = e.message; return; }
+  box.classList.remove('muted');
+  box.innerHTML = `<div class="sess">${(r.sessions || []).map(s => `<div class="ses ${s.current ? 'cur' : ''}"><div class="ses-h"><b>${esc(uaShort(s.ua))}</b>${s.current ? '<span class="tag ok-t">本设备</span>' : ''}<span class="muted num">${esc(s.ip || '-')}</span></div>
+    <div class="ses-m muted"><span>登录 ${tmFull(s.created)}</span><span>最近活动 ${fmtAgo(s.last_seen)}</span></div><div class="ses-ua muted" title="${esc(s.ua)}">${esc(s.ua || '')}</div>
+    ${s.current ? '' : `<button class="btn sm danger" data-revoke="${esc(s.id)}">撤销</button>`}</div>`).join('')}</div>`;
+  $$('[data-revoke]').forEach(b => b.onclick = async () => { await api('/api/admin/sessions/revoke', { id: b.dataset.revoke }).catch(e => toast('失败：' + e.message)); toast('已撤销'); loadSessions(); });
+}
+async function totpSetup() {
+  let r; try { r = await api('/api/admin/totp/setup', {}); } catch (e) { toast('失败：' + e.message); return; }
+  $('#totpOn').hidden = true;
+  $('#totpBox').innerHTML = `<div class="totp"><img class="qr" src="/api/admin/totp/qr.png?t=${Date.now()}" alt="两步验证二维码" width="196" height="196">
+    <div class="totp-s"><ol class="tight"><li>用验证器 App 扫描二维码，或手动输入密钥：<br><code class="secret">${esc(r.secret.replace(/(.{4})/g, '$1 ').trim())}</code> <button class="btn sm" id="cpSec">复制</button></li>
+    <li>输入 App 显示的 6 位验证码完成开启：</li></ol>
+    <div class="row"><input id="totpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" aria-label="验证码"><button class="btn primary" id="totpEnable">确认开启</button></div></div></div>`;
+  $('#cpSec').onclick = () => copy(r.secret);
+  $('#totpCode').focus();
+  $('#totpEnable').onclick = async () => {
+    try {
+      const x = await api('/api/admin/totp/enable', { code: $('#totpCode').value });
+      const txt = 'LiteProbe 两步验证备用码（每个只能用一次）\n' + x.backup_codes.join('\n') + '\n';
+      $('#totpBox').innerHTML = `<div class="codes-box"><p><b class="ok">✓ 两步验证已开启。</b>请保存下面 10 个备用码，手机丢失时可代替动态码登录，每个只能用一次。此处只显示这一次。</p>
+        <div class="codes num">${x.backup_codes.map(c => `<code>${esc(c)}</code>`).join('')}</div>
+        <div class="acts"><button class="btn" id="cpCodes">复制</button><button class="btn" id="dlCodes">下载 .txt</button><button class="btn primary" id="codesDone">我已保存</button></div></div>`;
+      $('#cpCodes').onclick = () => copy(txt);
+      $('#dlCodes').onclick = () => download('liteprobe-backup-codes.txt', txt);
+      $('#codesDone').onclick = () => load();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+// ---- audit log ----
+const AUDIT_ACTIONS = { login: '登录', login_fail: '登录失败', logout: '退出', password: '修改密码', settings: '修改设置', node_save: '保存节点', node_delete: '删除节点', node_batch: '批量操作',
+  group_save: '保存分组', group_delete: '删除分组', service_save: '保存服务监控', service_delete: '删除服务监控', ping_save: '保存延迟任务', ping_delete: '删除延迟任务', alert_test: '测试通知',
+  backup_restore: '导入备份', backup_local: '本地备份', komari_import: 'komari 导入', session_revoke: '撤销会话', totp_enable: '开启两步验证', totp_disable: '关闭两步验证',
+  share_create: '创建分享链接', share_delete: '撤销分享链接', data_cleanup: '清理数据', auto_renew: '自动续费' };
+const AUDIT_GROUPS = [['', '全部'], ['login', '登录'], ['settings', '设置'], ['node', '节点'], ['backup', '备份'], ['komari', '导入'], ['totp', '两步验证'], ['session', '会话'], ['share', '分享'], ['auto_renew', '自动续费']];
+let AUD = { list: [], page: 0 };
+async function audit() {
+  $('#pane').innerHTML = pageHead('操作日志', '登录、设置与节点改动、导入与备份、批量操作等，保留 90 天。') +
+    `<div class="filters card"><select id="auAct" aria-label="类型">${AUDIT_GROUPS.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+      <select id="auDays" aria-label="时间范围"><option value="1">24 小时</option><option value="7">7 天</option><option value="30" selected>30 天</option><option value="90">90 天</option></select>
+      <input id="auQ" type="search" placeholder="搜索 IP / 内容" aria-label="搜索"><button class="btn" id="auGo">查询</button></div><div id="auList"></div>`;
+  const go = async () => {
+    try { const r = await api(`/api/admin/audit?action=${encodeURIComponent($('#auAct').value)}&days=${$('#auDays').value}&q=${encodeURIComponent($('#auQ').value.trim())}`); AUD = { list: r.entries || [], page: 0 }; renderAudit(); }
+    catch (e) { $('#auList').innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
+  };
+  $('#auGo').onclick = go; $('#auAct').onchange = go; $('#auDays').onchange = go;
+  $('#auQ').onkeydown = e => { if (e.key === 'Enter') go(); };
+  go();
+}
+function renderAudit() {
+  const per = 50, pages = Math.max(1, Math.ceil(AUD.list.length / per));
+  const rows = AUD.list.slice(AUD.page * per, AUD.page * per + per);
+  $('#auList').innerHTML = rows.length ? `<div class="aud card">${rows.map(e => `<div class="au ${e.ok ? '' : 'fail'}"><span class="au-t muted num">${tmFull(e.time)}</span><span class="tag ${e.ok ? '' : 'bad'}">${esc(AUDIT_ACTIONS[e.action] || e.action)}</span>${e.ok ? '' : '<span class="bad">失败</span>'}<span class="au-d">${esc(e.detail || '')}</span><span class="au-ip muted num">${esc(e.ip || '系统')}</span></div>`).join('')}</div>
+    <div class="pager"><button class="btn sm" id="auPrev" ${AUD.page ? '' : 'disabled'}>上一页</button><span class="muted num">${AUD.page + 1} / ${pages} · 共 ${AUD.list.length} 条</span><button class="btn sm" id="auNext" ${AUD.page + 1 < pages ? '' : 'disabled'}>下一页</button></div>` : empty('没有符合条件的记录');
+  if ($('#auPrev')) { $('#auPrev').onclick = () => { AUD.page--; renderAudit(); }; $('#auNext').onclick = () => { AUD.page++; renderAudit(); }; }
+}
+
+// ---- data retention ----
+async function dataPage() {
+  const st = D.settings;
+  $('#pane').innerHTML = pageHead('数据', '历史曲线保存在内存并定期写入 history.gob；保留越久占用越多。') +
+    `<div class="stats" id="dataStats"><div class="card empty muted">加载中…</div></div>` +
+    sect('历史保留', '缩短保留时间会立即丢弃更早的点。', `<div class="form" id="retForm">
+      <div class="fld"><label>1 分钟精度（实时、1h、4h、1d 图表）</label><select name="hist_fine_days">${[1, 2, 3].map(d => `<option value="${d}" ${st.hist_fine_days === d ? 'selected' : ''}>${d} 天</option>`).join('')}</select></div>
+      <div class="fld"><label>15 分钟精度（7d、30d 及更长）</label><select name="hist_coarse_days">${[7, 14, 30, 60, 90, 180].map(d => `<option value="${d}" ${st.hist_coarse_days === d ? 'selected' : ''}>${d} 天</option>`).join('')}</select></div></div>`,
+      '<button class="btn primary" id="saveRet">保存</button>') +
+    sect('清理', '已删除节点 / 服务 / 延迟任务遗留的历史曲线，以及导入备份前自动另存的旧数据文件。', '<div id="cleanInfo" class="muted"></div>',
+      '<button class="btn" id="cleanOrphans">清理孤立历史</button><button class="btn" id="cleanPre">删除导入前备份文件</button><button class="btn danger" id="cleanAll">清空全部历史曲线</button>');
+  $('#saveRet').onclick = () => act('/api/admin/settings', { hist_fine_days: +$('[name=hist_fine_days]').value, hist_coarse_days: +$('[name=hist_coarse_days]').value }).then(() => tab === 'data' && loadDataStats());
+  const clean = async (body, msg) => {
+    try { const r = await api('/api/admin/data/cleanup', body); toast(msg + (r.series != null ? `：${r.series} 条曲线` : '') + (r.files != null ? `，${r.files} 个文件` : '')); loadDataStats(); } catch (e) { toast('失败：' + e.message); }
+  };
+  $('#cleanOrphans').onclick = () => clean({ orphans: true }, '已清理');
+  $('#cleanPre').onclick = () => confirm('删除 data.json.pre-import-* 文件？') && clean({ pre_import: true }, '已删除');
+  $('#cleanAll').onclick = () => confirm('清空所有节点的历史曲线？图表会从现在重新开始，无法撤销。') && clean({ history: true }, '已清空');
+  loadDataStats();
+}
+async function loadDataStats() {
+  let r; try { r = await api('/api/admin/data/stats'); } catch (e) { $('#dataStats').innerHTML = `<div class="card bad">${esc(e.message)}</div>`; return; }
+  const box = (l, v, s) => `<div class="stat"><span class="stat-l">${l}</span><b class="num">${v}</b>${s ? `<span class="stat-s">${s}</span>` : ''}</div>`;
+  $('#dataStats').innerHTML = box('配置 data.json', fmtBytes(r.data_json, 1)) + box('历史 history.gob', fmtBytes(r.history_gob, 1), `${r.series} 条曲线 · 内存约 ${fmtBytes(r.history_mem, 1)}`) +
+    box('操作日志', fmtBytes(r.audit_log, 1)) + box('本地备份', fmtBytes(r.backups, 1), `${r.backups_count} 个文件`) + box('导入前备份', fmtBytes(r.pre_import, 1), `${r.pre_import_count} 个文件`);
+  $('#cleanInfo').textContent = `孤立历史曲线 ${r.orphans} 条，导入前备份文件 ${r.pre_import_count} 个。`;
+}
+
 window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (D && t !== tab && TABS.some(x => x[0] === t)) { tab = t; renderNav(); render(); } });
 load();
 // refresh the node list (online state) every 10s, but never while a dialog is open or a form field has focus
 setInterval(() => {
   const f = document.activeElement;
+  if (tab === 'dashboard' && !document.hidden && !$('#dlg').open) { dashboard(true); return; }
   if (tab === 'nodes' && !$('#dlg').open && !(f && f.matches && f.matches('input,select,textarea')) && !$('details.ips[open]')) load();
 }, 10000);

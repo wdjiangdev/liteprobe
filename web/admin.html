@@ -20,7 +20,9 @@
 </header>
 <div id="login" class="card adm-login" hidden>
   <h2>管理员登录</h2>
+  <p id="privNote" class="muted" hidden>这是私有站点，登录后才能查看；也可以使用管理员给你的分享链接。</p>
   <form id="loginForm"><label for="pw">密码</label><input type="password" id="pw" autocomplete="current-password" autofocus>
+    <div id="otpBox" hidden><label for="otp" style="margin-top:10px">两步验证码（6 位动态码或备用码）</label><input id="otp" inputmode="numeric" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="12"></div>
     <div class="row" style="margin-top:14px"><button class="btn primary">登录</button><span id="loginErr" class="bad"></span></div></form>
 </div>
 <div id="app" class="adm-shell" hidden>
