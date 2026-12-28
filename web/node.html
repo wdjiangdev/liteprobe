@@ -3,29 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#3b82f6">
+<meta name="theme-color" content="#0b1020">
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 <title>节点详情</title>
 </head>
-<body>
+<body class="home nodep">
 <header>
-  <a class="btn" href="/">← 返回</a>
-  <h1 id="title">节点详情</h1>
+  <a class="btn ghost back" href="/" title="返回首页"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>返回</a>
+  <h1><a href="/" class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h3l2.5-6 4 13 3-9 2 4H22"/></svg><span id="site">LiteProbe</span></a></h1>
   <button class="btn" id="themeBtn" title="主题">🌓</button>
 </header>
 <main>
-  <div class="card" id="info">加载中…</div>
-  <div class="tabs section" id="ranges"></div>
-  <div class="charts" id="charts"></div>
-  <div class="section" id="pingSection" hidden><h2>延迟任务</h2><div class="charts" id="pingCharts"></div></div>
+  <section class="hero card" id="hero"><div class="muted">加载中…</div></section>
+  <section class="nstats" id="stats"></section>
+  <section class="ninfo card" id="info"></section>
+  <div class="rangebar"><div class="rseg" id="ranges"></div><span class="spacer"></span><span class="muted rnote" id="rnote"></span></div>
+  <section class="card lat" id="latCard" hidden>
+    <div class="chh"><h3>三网延迟</h3><div class="ltoggles" id="latToggles"></div></div>
+    <div class="latstats" id="latStats"></div>
+    <canvas class="chart tall" id="latChart"></canvas>
+    <div class="lnote muted">红点表示该时刻有丢包（越深丢包越多），贴底的红点表示超时</div>
+  </section>
+  <div class="charts2" id="charts"></div>
+  <div class="section" id="pingSection" hidden><h2>延迟任务</h2><div class="charts2" id="pingCharts"></div></div>
   <div class="section card" id="traceSection" hidden>
     <h2>路由追踪（仅管理员）</h2>
     <div class="row"><input id="traceTarget" placeholder="域名或 IP" style="max-width:280px"><span id="tracePresets" class="row"></span><button class="btn primary" id="traceBtn">开始追踪</button></div>
     <div id="traceOut" class="section"></div>
   </div>
 </main>
+<div class="footer">Powered by <a href="https://github.com/wdjiangdev/liteprobe" target="_blank" rel="noopener">LiteProbe</a> <span id="ver"></span></div>
 <script src="/common.js"></script>
 <script src="/node.js"></script>
 </body>

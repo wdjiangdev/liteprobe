@@ -1,62 +1,187 @@
 'use strict';
 const id = new URLSearchParams(location.search).get('id');
-let range = localStorage.getItem('lp-range') || '24h', hist = null, state = null, node = null, pingHists = {};
+const RANGES = [['live', '实时'], ['1h', '1 小时'], ['4h', '4 小时'], ['24h', '1 天'], ['7d', '7 天'], ['30d', '30 天']];
+let range = localStorage.getItem('lp-range') || '24h';
+if (range === '6h') range = '4h';
+if (!RANGES.some(r => r[0] === range)) range = '24h';
+let hist = null, state = null, node = null, live = [], histReq = 0;
+let latHide = []; try { latHide = JSON.parse(localStorage.getItem('lp-lat-hide') || '[]'); } catch (e) { }
 $('#themeBtn').onclick = toggleTheme;
 
-const RANGES = [['1h', '1 小时'], ['6h', '6 小时'], ['24h', '24 小时'], ['7d', '7 天'], ['30d', '30 天']];
+const B = (b, d = 2) => { const t = fmtBytes(b, d); return t === '-' ? t : t.replace(/^([\d.]+)([KMGTP]?)B?$/, (m, v, u) => v + ' ' + u + 'B'); };
+const BS = v => B(v, v >= 1024 * 1024 ? 2 : 1) + '/s';
+const barCls = p => p < 70 ? '' : p < 90 ? 'warn' : 'bad';
+const NET_COLORS = ['#14b8a6', '#f59e0b', '#7c8cff', '#f0605a', '#a78bfa', '#38bdf8'];
+const LIVE_N = 180; // 实时：最近 180 个点（2 秒一个，约 6 分钟）
+
 function renderRanges() {
-  $('#ranges').innerHTML = RANGES.map(([k, v]) => `<span class="tab ${k === range ? 'on' : ''}" data-r="${k}">${v}</span>`).join('');
-  $$('#ranges .tab').forEach(t => t.onclick = () => { range = t.dataset.r; localStorage.setItem('lp-range', range); renderRanges(); loadHist(); });
+  $('#ranges').innerHTML = RANGES.map(([k, v]) => `<button type="button" class="${k === range ? 'on' : ''}" data-r="${k}">${v}</button>`).join('');
+  $$('#ranges button').forEach(t => t.onclick = () => { range = t.dataset.r; localStorage.setItem('lp-range', range); renderRanges(); loadHist(); });
 }
 
+// ---------- 头部 / 指标 / 信息 ----------
+function tile(label, big, sub, p) {
+  return `<div class="nst"><div class="ovh">${label}</div><div class="ovv">${big}</div>${p != null ? `<div class="bar thin"><i class="${barCls(p)}" style="width:${Math.min(p, 100).toFixed(1)}%"></i></div>` : ''}<div class="ovs">${sub}</div></div>`;
+}
+function priceText(n) {
+  if (!n.price) return '-';
+  const c = n.cycle ? ' / ' + esc(n.cycle) : '';
+  return n.price < 0 ? '免费' + c : `${esc(CUR[n.currency] || n.currency || '')}${n.price}${c}`;
+}
 function renderInfo() {
-  const n = node, r = n.report || {};
-  document.title = n.name + ' - ' + state.title; $('#title').innerHTML = flag(n.country) + ' ' + esc(n.name);
+  const n = node, r = n.report || {}, on = n.online, oi = osInfo(n.os);
+  document.title = n.name + ' - ' + state.title; $('#site').textContent = state.title; $('#ver').textContent = 'v' + state.version;
+  const mem = pct(r.mem_used, r.mem_total), disk = pct(r.disk_used, r.disk_total), swap = pct(r.swap_used, r.swap_total);
+  const tags = (n.tags || []).map(t => tagHTML(t.text, t.color || 'indigo')).join('');
+  const hero = `<div class="hero-l">${flag(n.country)}<div class="hero-t"><h2 title="${esc(n.name)}">${esc(n.name)}</h2>
+      <div class="hero-s"><span class="stxt ${on ? 'ok' : 'bad'}"><span class="sdot ${on ? '' : 'off'}"></span>${on ? '在线' : '离线'}</span>
+      <span class="mono">${on ? '已运行 ' + fmtUptimeLong(r.uptime) : '最后在线 ' + fmtAgo(n.last_seen)}</span>${tags ? `<span class="htags">${tags}</span>` : ''}</div></div></div>
+    <div class="hero-r"><div><span>最后上报</span><b class="mono">${n.last_seen ? new Date(n.last_seen * 1000).toLocaleString('zh-CN', { hour12: false }) : '-'}</b></div><div><span>Agent</span><b class="mono">v${esc(n.version || '-')}</b></div></div>`;
+  const heroEl = $('#hero');
+  heroEl.classList.toggle('offline', !on);
+  if (heroEl._h !== hero) { heroEl.innerHTML = hero; heroEl._h = hero; }
+  const q = n.traffic_quota ? pct(n.traffic_used, n.traffic_quota) : null;
+  $('#stats').innerHTML = !on ? '' : [
+    tile('CPU', `${(r.cpu || 0).toFixed(1)}<small>%</small>`, `${n.cpu_cores || '-'} 核`, r.cpu || 0),
+    tile('内存', `${mem.toFixed(1)}<small>%</small>`, `${B(r.mem_used)} / ${B(r.mem_total)}`, mem),
+    tile('磁盘', `${disk.toFixed(1)}<small>%</small>`, `${B(r.disk_used)} / ${B(r.disk_total)}`, disk),
+    tile('网络', `<span class="sp-up">↑${BS(r.net_out_rate)}</span>`, `<span class="sp-down">↓ ${BS(r.net_in_rate)}</span>`),
+    tile('本月流量', B(n.traffic_used), q != null ? `配额 ${B(n.traffic_quota, 0)} · ${q.toFixed(1)}%` : `↑ ${B(n.traffic_out)} ↓ ${B(n.traffic_in)}`, q),
+    tile('负载', `${(+r.load1 || 0).toFixed(2)}`, `${(+r.load5 || 0).toFixed(2)} · ${(+r.load15 || 0).toFixed(2)}（5/15 分）`),
+  ].join('');
   const reset = new Date(n.traffic_reset * 1000);
   const modes = { in: '仅入站', out: '仅出站', max: '取大', sum: '入+出' };
-  const row = (k, v) => `<span>${k}</span><b>${v}</b>`;
-  $('#info').innerHTML = `<div class="kv" style="grid-template-columns:auto 1fr auto 1fr;gap:4px 14px">
-    ${row('状态', n.online ? '<span class="ok">在线</span> · ' + fmtUptime(r.uptime) : '<span class="bad">离线</span> · ' + fmtAgo(n.last_seen))}
-    ${row('系统', osIcon(n.os, 16) + ' ' + esc(n.os || '-') + ' · ' + esc(n.arch || '') + ' · ' + esc(n.virt || ''))}
-    ${row('CPU', esc(n.cpu_model || '-') + ' × ' + (n.cpu_cores || '-'))}
-    ${row('网络', (n.has_ipv4 ? 'IPv4 ✓ ' : 'IPv4 ✗ ') + (n.has_ipv6 ? 'IPv6 ✓' : 'IPv6 ✗'))}
-    ${row('内存', n.online ? `${fmtBytes(r.mem_used)} / ${fmtBytes(r.mem_total)} · 交换 ${fmtBytes(r.swap_used)} / ${fmtBytes(r.swap_total)}` : '-')}
-    ${row('硬盘', n.online ? `${fmtBytes(r.disk_used)} / ${fmtBytes(r.disk_total)}` : '-')}
-    ${row('连接', n.online ? `TCP ${r.tcp} · UDP ${r.udp} · 进程 ${r.procs}` : '-')}
-    ${row('Agent', 'v' + esc(n.version || '-'))}
-    ${row('本月流量', `↓${fmtBytes(n.traffic_in, 2)} ↑${fmtBytes(n.traffic_out, 2)} · 计 ${fmtBytes(n.traffic_used, 2)}${n.traffic_quota ? ' / ' + fmtBytes(n.traffic_quota, 0) : ''}（${modes[n.traffic_mode] || ''}）`)}
-    ${row('流量重置', reset.toLocaleDateString('zh-CN'))}
-    ${row('到期', n.expire ? `${esc(n.expire)}（${n.days_left < 0 ? '已过期' : '剩 ' + n.days_left + ' 天'}）` : '-')}
-    ${row('价格', n.price ? `${CUR[n.currency] || esc(n.currency)}${n.price}${n.cycle ? ' / ' + esc(n.cycle) : ''}` : '-')}
-    ${n.labels ? row('配置', esc(n.labels)) : ''}
-    ${(n.tags || []).length ? row('标签', n.tags.map(t => tagHTML(t.text, t.color || 'indigo')).join(' ')) : ''}
-    ${n.public_remark ? row('备注', esc(n.public_remark)) : ''}
-  </div>`;
+  const kv = (k, v, cls = '') => `<div class="kvc ${cls}"><span>${k}</span><b>${v}</b></div>`;
+  const yes = (b, t) => `<span class="${b ? 'ok' : 'muted'}">${t} ${b ? '✓' : '✗'}</span>`;
+  const sect = (title, items) => `<div class="isect"><h4>${title}</h4><div class="kvg">${items.join('')}</div></div>`;
+  $('#info').innerHTML = [
+    sect('系统', [kv('操作系统', `<span class="osv">${osIcon(n.os, 15)}<span>${esc(n.os || '-')}</span></span>`), kv('内核', `<span class="mono">${esc(n.kernel || '-')}</span>`),
+      kv('架构', `<span class="mono">${esc(n.arch || '-')}</span>`), kv('虚拟化', esc(n.virt || '-')), kv('地区', n.country ? `${flag(n.country)} ${esc(regionName(n.country))}` : '-')]),
+    sect('硬件', [kv('CPU', `${esc(n.cpu_model || '-')} × ${n.cpu_cores || '-'}`, 'wide'), kv('内存', `<span class="mono">${on ? B(r.mem_total) : '-'}</span>`),
+      kv('交换', `<span class="mono">${on ? (r.swap_total ? `${B(r.swap_used)} / ${B(r.swap_total)}（${swap.toFixed(0)}%）` : '未启用') : '-'}</span>`), kv('磁盘', `<span class="mono">${on ? B(r.disk_total) : '-'}</span>`)]),
+    sect('网络', [kv('协议栈', yes(n.has_ipv4, 'IPv4') + '　' + yes(n.has_ipv6, 'IPv6')), kv('连接', `<span class="mono">${on ? `TCP ${r.tcp} · UDP ${r.udp}` : '-'}</span>`), kv('进程', `<span class="mono">${on ? r.procs : '-'}</span>`),
+      kv('开机以来', `<span class="mono">${on ? `↑ ${B(r.net_out_total)} ↓ ${B(r.net_in_total)}` : '-'}</span>`),
+      kv('本月流量', `<span class="mono">↑ ${B(n.traffic_out)} ↓ ${B(n.traffic_in)}</span> · 计 <span class="mono">${B(n.traffic_used)}${n.traffic_quota ? ' / ' + B(n.traffic_quota, 0) : ''}</span>（${modes[n.traffic_mode] || '-'}，${reset.toLocaleDateString('zh-CN')} 重置）`, 'wide')]),
+    sect('账单', [kv('价格', `<span class="mono">${priceText(n)}</span>`), kv('到期', n.expire ? `<span class="mono">${esc(n.expire)}</span>（${n.days_left < 0 ? `<span class="bad">已过期 ${-n.days_left} 天</span>` : `剩 <span class="${n.days_left <= 7 ? 'warn' : ''}">${n.days_left}</span> 天`}）` : '-'),
+      ...(n.labels ? [kv('配置', esc(n.labels))] : []), ...(n.public_remark ? [kv('备注', esc(n.public_remark), 'wide')] : [])]),
+  ].join('');
 }
 
-const S = (k, name, color) => ({ k, name, color });
+// ---------- 实时数据：每次轮询追加一个点 ----------
+function pushLive() {
+  const n = node, r = n.report;
+  if (!n.online || !r) return;
+  const t = Math.floor(Date.now() / 1000);
+  if (live.length && t - live[live.length - 1].t < 1) return;
+  const s = { t, cpu: r.cpu, mem: pct(r.mem_used, r.mem_total), swap: r.swap_total ? pct(r.swap_used, r.swap_total) : null, disk: pct(r.disk_used, r.disk_total),
+    in: r.net_in_rate, out: r.net_out_rate, load: r.load1, tcp: r.tcp, udp: r.udp, procs: r.procs };
+  (n.nets || []).forEach(x => { s['lat_' + x.key] = x.ms >= 0 ? x.ms : null; s['loss_' + x.key] = x.loss; });
+  live.push(s); if (live.length > LIVE_N) live.shift();
+}
+function liveHist() {
+  const keys = new Set(); live.forEach(s => Object.keys(s).forEach(k => k !== 't' && keys.add(k)));
+  const series = {}; keys.forEach(k => { series[k] = live.map(s => s[k] == null ? null : s[k]); });
+  return { times: live.map(s => s.t), series, step: 2, live: true };
+}
+
+// ---------- 图表 ----------
+const S = (k, name, color, extra) => ({ k, name, color, ...extra });
 function chartDefs() {
-  const nets = (node.nets || []).map((x, i) => ({ key: x.key, name: x.name, color: ['#3b82f6', '#f59e0b', '#10b981'][i % 3] }));
+  const r = node.report || {}, on = node.online;
   return [
-    { title: '三网延迟', unit: 'ms', s: nets.map(x => S('lat_' + x.key, x.name, x.color)) },
-    { title: '三网丢包', unit: '%', max: 100, s: nets.map(x => S('loss_' + x.key, x.name, x.color)) },
-    { title: 'CPU / 内存 / 硬盘', unit: '%', max: 100, s: [S('cpu', 'CPU', '#ef4444'), S('mem', '内存', '#8b5cf6'), S('disk', '硬盘', '#64748b')] },
-    { title: '网速', fmt: v => fmtBytes(v, v >= 1024 * 1024 ? 1 : 0) + '/s', s: [S('in', '下行', '#10b981'), S('out', '上行', '#3b82f6')] },
-    { title: '负载', s: [S('load', 'load1', '#f59e0b')] },
+    { title: 'CPU', now: on ? (r.cpu || 0).toFixed(1) + '%' : '', unit: '%', max: 100, s: [S('cpu', 'CPU', '#14b8a6', { area: true })] },
+    { title: '内存', now: on ? `${B(r.mem_used)} / ${B(r.mem_total)}` : '', unit: '%', max: 100, s: [S('mem', '内存', '#7c8cff', { area: true }), S('swap', '交换', '#f59e0b')] },
+    { title: '磁盘', now: on ? `${B(r.disk_used)} / ${B(r.disk_total)}` : '', unit: '%', max: 100, s: [S('disk', '磁盘', '#38bdf8', { area: true })] },
+    { title: '网络速率', now: on ? `<span class="sp-up">↑ ${BS(r.net_out_rate)}</span> <span class="sp-down">↓ ${BS(r.net_in_rate)}</span>` : '', fmt: v => fmtBytes(v, v >= 1024 * 1024 ? 1 : 0) + '/s', s: [S('out', '上传', '#14b8a6', { area: true }), S('in', '下载', '#f59e0b', { area: true })], traffic: true },
+    { title: '负载', now: on ? `${(+r.load1).toFixed(2)} · ${(+r.load5).toFixed(2)} · ${(+r.load15).toFixed(2)}` : '', fmt: v => (+v).toFixed(2), s: [S('load', 'load1', '#a78bfa', { area: true })] },
+    { title: '连接数', now: on ? `TCP ${r.tcp} · UDP ${r.udp}` : '', fmt: v => Math.round(v) + '', s: [S('tcp', 'TCP', '#14b8a6'), S('udp', 'UDP', '#f0605a')] },
+    { title: '进程数', now: on ? r.procs + '' : '', fmt: v => Math.round(v) + '', s: [S('procs', '进程', '#f59e0b', { area: true })] },
   ];
 }
-
+const hasData = arr => (arr || []).some(v => v != null);
+// 点数远多于像素时按桶合并（均值；丢包取最大），曲线更清楚，悬浮提示也更好对准
+function thin(h, px) {
+  const n = h.times.length, k = Math.ceil(n / Math.max(60, px / 2));
+  if (k <= 1) return h;
+  const times = [], series = {};
+  for (let i = 0; i < n; i += k) times.push(h.times[Math.min(n - 1, i + k - 1)]);
+  for (const [key, vals] of Object.entries(h.series)) {
+    const out = [], isLoss = key.startsWith('loss');
+    for (let i = 0; i < n; i += k) {
+      let sum = 0, c = 0, mx = null;
+      for (let j = i; j < Math.min(n, i + k); j++) { const v = vals[j]; if (v != null) { sum += v; c++; mx = mx == null || v > mx ? v : mx; } }
+      out.push(c ? (isLoss ? mx : sum / c) : null);
+    }
+    series[key] = out;
+  }
+  return { ...h, times, series, step: (h.step || 60) * k, raw: h };
+}
+function rangeTraffic(h) { // 网速积分得到区间流量
+  const sum = k => (h.series[k] || []).reduce((a, v) => a + (v || 0) * (h.step || 60), 0);
+  return `区间 ↑ ${B(sum('out'))} ↓ ${B(sum('in'))}`;
+}
 function renderCharts() {
-  if (!hist || !node) return;
-  const defs = chartDefs();
-  // traffic in the selected range (integral of rate)
-  const sum = k => (hist.series[k] || []).reduce((a, v) => a + (v || 0) * hist.step, 0);
-  $('#charts').innerHTML = defs.map((d, i) => `<div class="card chartbox"><h3>${d.title} ${legend(d.s)}${i === 3 ? `<span class="lg">区间流量 ↓${fmtBytes(sum('in'), 2)} ↑${fmtBytes(sum('out'), 2)}</span>` : ''}</h3><canvas id="c${i}"></canvas></div>`).join('');
-  defs.forEach((d, i) => drawChart($('#c' + i), hist.times, d.s.map(s => ({ ...s, vals: hist.series[s.k] || [] })), { unit: d.unit, max: d.max, fmt: d.fmt }));
+  if (!node) return;
+  const h = range === 'live' ? liveHist() : hist;
+  $('#rnote').textContent = range === 'live' ? `实时 · 每 2 秒 · 已收集 ${live.length} 点` : h ? `${h.step >= 900 ? '15 分钟' : '1 分钟'}一个点` : '';
+  renderLat(h);
+  const box = $('#charts');
+  if (!h) { box.innerHTML = '<div class="card muted">加载中…</div>'; return; }
+  const defs = chartDefs().filter(d => d.s.some(s => hasData(h.series[s.k])) || ['cpu', 'mem', 'disk', 'out'].includes(d.s[0].k));
+  const sig = defs.map(d => d.title).join('|');
+  if (box._sig !== sig) {
+    box.innerHTML = defs.map((d, i) => `<div class="card chartc"><div class="chh"><h3>${d.title}</h3><span class="chv" id="cv${i}"></span></div><div class="chl" id="cl${i}"></div><canvas class="chart" id="c${i}"></canvas></div>`).join('');
+    box._sig = sig;
+  }
+  defs.forEach((d, i) => {
+    $('#cv' + i).innerHTML = d.now;
+    $('#cl' + i).innerHTML = (d.s.length > 1 ? legend(d.s) : '') + (d.traffic && !h.live ? `<span class="lg">${rangeTraffic(h)}</span>` : '');
+    const cv = $('#c' + i), th = thin(h, cv.clientWidth);
+    const ser = d.s.map(s => ({ ...s, vals: th.series[s.k] || [] })).filter((s, j) => j === 0 || hasData(s.vals));
+    drawChart(cv, th.times, ser, { unit: d.unit, max: d.max, fmt: d.fmt });
+  });
+}
+
+// 三网延迟：目标开关 + 区间统计 + 丢包标记
+function renderLat(h) {
+  const nets = (node.nets || []).map((x, i) => ({ ...x, color: NET_COLORS[i % NET_COLORS.length] }));
+  $('#latCard').hidden = !nets.length;
+  if (!nets.length) return;
+  $('#latToggles').innerHTML = nets.map(x => `<button type="button" class="ltg ${latHide.includes(x.key) ? '' : 'on'}" data-k="${esc(x.key)}" style="--c:${x.color}"><i></i>${esc(x.name)}</button>`).join('');
+  $$('#latToggles .ltg').forEach(b => b.onclick = () => {
+    const k = b.dataset.k; latHide = latHide.includes(k) ? latHide.filter(x => x !== k) : [...latHide, k];
+    localStorage.setItem('lp-lat-hide', JSON.stringify(latHide)); renderLat(range === 'live' ? liveHist() : hist);
+  });
+  const stat = x => {
+    const lat = h ? (h.series['lat_' + x.key] || []).filter(v => v != null) : [], loss = h ? (h.series['loss_' + x.key] || []).filter(v => v != null) : [];
+    return { avg: lat.length ? lat.reduce((a, v) => a + v, 0) / lat.length : null, min: lat.length ? Math.min(...lat) : null, max: lat.length ? Math.max(...lat) : null,
+      loss: loss.length ? loss.reduce((a, v) => a + v, 0) / loss.length : null };
+  };
+  const ms = v => v == null ? '<span class="muted">-</span>' : `<span class="${latLvl(v)}">${v.toFixed(v < 10 ? 1 : 0)}</span><small>ms</small>`;
+  $('#latStats').innerHTML = `<table class="ltable"><thead><tr><th>线路</th><th class="num">当前</th><th class="num">平均</th><th class="num">最小</th><th class="num">最大</th><th class="num">丢包率</th></tr></thead><tbody>${nets.map(x => {
+    const s = stat(x), cur = node.online ? (x.ms >= 0 ? x.ms : -1) : null;
+    return `<tr class="${latHide.includes(x.key) ? 'dim' : ''}"><td><span class="lsw" style="background:${x.color}"></span>${esc(x.name)}</td><td class="num">${cur == null ? '<span class="muted">-</span>' : cur < 0 ? '<span class="bad">超时</span>' : ms(cur)}</td>
+      <td class="num">${ms(s.avg)}</td><td class="num">${ms(s.min)}</td><td class="num">${ms(s.max)}</td><td class="num">${s.loss == null ? '<span class="muted">-</span>' : `<span class="${lossLvl(s.loss)}">${s.loss.toFixed(1)}%</span>`}</td></tr>`;
+  }).join('')}</tbody></table>`;
+  if (!h) return;
+  h = thin(h, $('#latChart').clientWidth);
+  const ser = nets.map(x => ({ name: x.name, color: x.color, hidden: latHide.includes(x.key), vals: h.series['lat_' + x.key] || [] }));
+  const marks = [];
+  nets.forEach((x, si) => (h.series['loss_' + x.key] || []).forEach((v, i) => { if (v > 0) marks.push({ i, s: si, w: v / 50 }); }));
+  drawChart($('#latChart'), h.times, ser, {
+    unit: 'ms', fmt: v => Math.round(v) + 'ms', marks,
+    extra: nets.filter(x => !latHide.includes(x.key)).map(x => i => { const l = (h.series['loss_' + x.key] || [])[i]; return l > 0 ? [cssVar('--bad'), x.name + ' 丢包', l.toFixed(1) + '%'] : null; }),
+  });
 }
 
 async function loadHist() {
-  try { hist = await api(`/api/history?node=${encodeURIComponent(id)}&range=${range}`); renderCharts(); } catch (e) { $('#charts').innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
+  const my = ++histReq;
+  if (range === 'live') { renderCharts(); loadPings(); return; }
+  try {
+    const h = await api(`/api/history?node=${encodeURIComponent(id)}&range=${range}`);
+    if (my !== histReq) return;
+    hist = h; renderCharts();
+  } catch (e) { $('#charts').innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
   loadPings();
 }
 
@@ -64,11 +189,14 @@ async function loadPings() {
   const tasks = (state.pings || []).filter(p => p.results.some(r => r.node_id === id));
   $('#pingSection').hidden = !tasks.length;
   if (!tasks.length) return;
-  $('#pingCharts').innerHTML = tasks.map((t, i) => `<div class="card chartbox"><h3>${esc(t.name)} <span class="lg">→ ${esc(t.target || '')}</span></h3><canvas id="p${i}"></canvas></div>`).join('');
+  $('#pingCharts').innerHTML = tasks.map((t, i) => `<div class="card chartc"><div class="chh"><h3>${esc(t.name)}</h3><span class="chv muted">→ ${esc(t.target || '')}</span></div><canvas class="chart" id="p${i}"></canvas></div>`).join('');
+  const rg = range === 'live' ? '1h' : range;
   for (const [i, t] of tasks.entries()) {
     try {
-      const h = await api(`/api/ping_history?task=${encodeURIComponent(t.id)}&range=${range}`);
-      drawChart($('#p' + i), h.times, [{ name: '延迟', color: '#3b82f6', vals: h.series[id + ':ms'] || [] }, { name: '丢包%', color: '#ef4444', vals: h.series[id + ':loss'] || [] }], { unit: '' });
+      const h = await api(`/api/ping_history?task=${encodeURIComponent(t.id)}&range=${rg}`);
+      const loss = h.series[id + ':loss'] || [], marks = [];
+      loss.forEach((v, j) => { if (v > 0) marks.push({ i: j, s: 0, w: v / 50 }); });
+      drawChart($('#p' + i), h.times, [{ name: '延迟', color: '#14b8a6', area: true, vals: h.series[id + ':ms'] || [] }], { fmt: v => Math.round(v) + 'ms', marks });
     } catch (e) { }
   }
 }
@@ -76,12 +204,12 @@ async function loadPings() {
 async function loadState(first) {
   state = await api('/api/state');
   node = state.nodes.find(n => n.id === id);
-  if (!node) { $('#info').innerHTML = '<span class="bad">节点不存在或已隐藏</span>'; return; }
-  renderInfo();
+  if (!node) { $('#hero').innerHTML = '<span class="bad">节点不存在或已隐藏</span>'; return; }
+  renderInfo(); pushLive();
   if (first) {
     renderRanges(); loadHist();
     if (state.admin) setupTrace();
-  }
+  } else if (range === 'live') renderCharts();
 }
 
 async function setupTrace() {
@@ -102,8 +230,8 @@ async function setupTrace() {
       const tick = async () => {
         const r = await api('/api/admin/trace?id=' + tid);
         $('#traceOut').innerHTML = `<div class="muted">${esc(r.target)} · 方式 ${esc(r.method || '-')} ${r.done ? '· 完成' : '· 进行中…'} ${r.err ? '<span class="bad">' + esc(r.err) + '</span>' : ''}</div>
-          <div class="tablewrap"><table><thead><tr><th>跳</th><th>地址</th><th>延迟</th></tr></thead><tbody>
-          ${(r.hops || []).map(h => `<tr><td>${h.ttl}</td><td>${esc(h.addr)}</td><td class="num">${h.addr === '*' ? '-' : h.ms.toFixed(1) + 'ms'}</td></tr>`).join('')}</tbody></table></div>
+          <div class="tablewrap"><table><thead><tr><th>跳</th><th>地址</th><th class="num">延迟</th></tr></thead><tbody>
+          ${(r.hops || []).map(h => `<tr><td class="num">${h.ttl}</td><td class="mono">${esc(h.addr)}</td><td class="num">${h.addr === '*' ? '-' : h.ms.toFixed(1) + 'ms'}</td></tr>`).join('')}</tbody></table></div>
           ${r.raw ? `<pre>${esc(r.raw)}</pre>` : ''}`;
         if (!r.done) setTimeout(tick, 1500);
       };
@@ -113,7 +241,9 @@ async function setupTrace() {
 }
 
 window.addEventListener('themechange', renderCharts);
-window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(renderCharts, 200); });
-loadState(true).catch(e => $('#info').textContent = e.message);
-setInterval(() => loadState(false).catch(() => { }), 5000);
-setInterval(loadHist, 60000);
+window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(renderCharts, 150); });
+loadState(true).catch(e => { $('#hero').textContent = e.message; });
+(function pollLoop() {
+  setTimeout(() => { if (!document.hidden) loadState(false).catch(() => { }); pollLoop(); }, range === 'live' ? 2000 : 5000);
+})();
+setInterval(() => { if (range !== 'live' && !document.hidden) loadHist(); }, 60000);
