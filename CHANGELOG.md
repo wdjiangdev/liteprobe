@@ -4,6 +4,7 @@
 
 - **移除「从 komari 导入」**：删除后台「设置 → 从 komari 导入」及接口 `/api/admin/komari/preview`、`/api/admin/komari/import`，README 中的迁移说明一并移除
 - 保留：待接入节点、按公网 IP / `--name` 认领、全局批量安装命令、备份与恢复；旧数据里的 `komari_uuid`、`claim_ips`、`pending` 字段照常读写，升级无需迁移（新增加载旧 data.json 的测试）；后台节点列表不再显示 komari 标签
+- 修复：Agent 注册/认领节点后先同步写盘再下发令牌（原为异步写盘，可能与随后的写入竞争，测试偶发失败）
 
 ## v0.2.1 - 2026-12-28
 

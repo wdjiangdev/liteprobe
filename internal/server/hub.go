@@ -128,11 +128,17 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	log.Printf("agent connected: %s (%s) v%s from %s", name, node.ID, hello.Version, remote)
 
+	if newToken != "" {
+		// persist the new/claimed node before the agent learns its token, so a
+		// registration is never lost and no write races past the handshake
+		if err := s.store.Save(); err != nil {
+			log.Printf("save after registration: %v", err)
+		}
+	}
 	c.push(proto.TypeWelcome, proto.Welcome{NodeID: node.ID, NodeToken: newToken, Name: name})
 	c.push(proto.TypeConfig, s.agentConfig(node.ID))
 	s.maybeUpdate(c, hello.Version)
 	if newToken != "" {
-		go s.store.Save()
 		s.pushConfigAll() // a new node may be a ping-task target
 	}
 
