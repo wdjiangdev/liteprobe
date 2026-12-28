@@ -96,16 +96,13 @@ func (s *Server) lookupCountry(nodeID, ip string) {
 	if cc == "" {
 		return
 	}
+	// persisted by the periodic save (every minute); no extra goroutine writing
+	// the data file here
 	s.store.mu.Lock()
-	n := s.store.node(nodeID)
-	changed := n != nil && n.Info.Country != cc
-	if changed {
+	if n := s.store.node(nodeID); n != nil {
 		n.Info.Country = cc
 	}
 	s.store.mu.Unlock()
-	if changed {
-		go s.store.Save()
-	}
 }
 
 // retryGeo looks up online nodes that still have no detected country (e.g. the
