@@ -229,7 +229,6 @@ type NodeView struct {
 	Labels       string        `json:"labels,omitempty"`
 	Tags         []TagView     `json:"tags,omitempty"`
 	PublicRemark string        `json:"public_remark,omitempty"`
-	Pending      bool          `json:"pending,omitempty"` // admin only
 }
 
 // TagView is one public homepage tag; Color is a palette name (see tagColors).
@@ -297,7 +296,7 @@ func (s *Server) publicState(admin bool) State {
 	defer s.mu.Unlock()
 	for _, n := range nodes {
 		names[n.ID] = n.Name
-		if (n.Hidden || n.Pending) && !admin {
+		if n.Pending || (n.Hidden && !admin) { // pending nodes live in the admin list only
 			continue
 		}
 		v := NodeView{ID: n.ID, Name: n.Name, Group: n.GroupID, Hidden: n.Hidden, Country: firstNonEmpty(n.Country, n.Info.Country),
@@ -307,7 +306,7 @@ func (s *Server) publicState(admin bool) State {
 			TrafficQuota: uint64(n.QuotaGB * (1 << 30)), TrafficMode: firstNonEmpty(n.Mode, "sum"),
 			TrafficReset: NextReset(now.In(s.loc), n.ResetDay).Unix(),
 			Expire:       n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels,
-			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark, Pending: n.Pending && admin}
+			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark}
 		if d := s.daysLeft(n.Expire, now); d != -9999 {
 			v.DaysLeft = &d
 			if rv, ok := RemainValue(n.Price, n.Cycle, d); ok {
