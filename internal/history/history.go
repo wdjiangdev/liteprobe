@@ -19,11 +19,54 @@ import (
 )
 
 const (
-	FineStep    = 60
+	FineStep   = 60
+	CoarseStep = 900
+)
+
+// Ring sizes follow the retention settings (default 1 day fine / 30 days coarse).
+// Change them with SetRetention and then Store.Resize.
+var (
 	FineSlots   = 1440 // 24h
-	CoarseStep  = 900
 	CoarseSlots = 2880 // 30d
 )
+
+// SetRetention sets how many days of 1-minute and 15-minute points to keep.
+func SetRetention(fineDays, coarseDays int) {
+	if fineDays < 1 {
+		fineDays = 1
+	}
+	if coarseDays < 1 {
+		coarseDays = 1
+	}
+	FineSlots = fineDays * 86400 / FineStep
+	CoarseSlots = coarseDays * 86400 / CoarseStep
+}
+
+// FineSpan is the time span (seconds) covered by the fine ring.
+func FineSpan() int64 { return int64(FineStep * FineSlots) }
+
+// resize returns a ring of n slots holding the newest data of r.
+func (r *Ring) resize(n int) *Ring {
+	if len(r.Vals) == n {
+		return r
+	}
+	nr := NewRing(r.Step, n)
+	if r.Head == 0 {
+		return nr
+	}
+	nr.Head = r.Head
+	old := int64(len(r.Vals))
+	keep := old
+	if int64(n) < keep {
+		keep = int64(n)
+	}
+	for s := r.Head - keep + 1; s <= r.Head; s++ {
+		if s >= 0 {
+			nr.Vals[s%int64(n)] = r.Vals[s%old]
+		}
+	}
+	return nr
+}
 
 var NaN = float32(math.NaN())
 
@@ -161,7 +204,7 @@ func (s *Series) Tick(now int64) {
 // One extra step of slack: callers round "from" down to the step, so a 24h
 // query spans slightly more than 24h and must still use the fine ring.
 func (s *Series) Query(from, to int64) []Point {
-	if to-from <= FineStep*(FineSlots+1) {
+	if to-from <= FineStep*int64(len(s.Fine.Vals)+1) {
 		return s.Fine.Range(from, to)
 	}
 	return s.Coarse.Range(from, to)
@@ -206,6 +249,40 @@ func (st *Store) Query(key string, from, to int64) []Point {
 	return nil
 }
 
+// Resize applies the current ring sizes to every series.
+func (st *Store) Resize() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, s := range st.M {
+		s.Fine = s.Fine.resize(FineSlots)
+		s.Coarse = s.Coarse.resize(CoarseSlots)
+	}
+}
+
+// Stats returns the series count and an estimate of their memory use in bytes.
+func (st *Store) Stats() (series int, bytes int64) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, s := range st.M {
+		bytes += int64(len(s.Fine.Vals)+len(s.Coarse.Vals))*4 + 96
+	}
+	return len(st.M), bytes
+}
+
+// Retain keeps only series whose key satisfies keep; returns how many were removed.
+func (st *Store) Retain(keep func(key string) bool) int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	n := 0
+	for k := range st.M {
+		if !keep(k) {
+			delete(st.M, k)
+			n++
+		}
+	}
+	return n
+}
+
 func (st *Store) Keys(prefix string) []string {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -225,7 +302,7 @@ func (st *Store) Tick(now int64) {
 	defer st.mu.Unlock()
 	for k, s := range st.M {
 		s.Tick(now)
-		if now-s.lastSlot() > CoarseStep*CoarseSlots {
+		if now-s.lastSlot() > int64(CoarseStep*CoarseSlots) {
 			delete(st.M, k)
 		}
 	}
@@ -310,5 +387,6 @@ func (st *Store) Load(path string) error {
 		return err
 	}
 	st.Replace(m)
+	st.Resize()
 	return nil
 }

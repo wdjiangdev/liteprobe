@@ -102,3 +102,29 @@ func TestQuery24hUsesFineRing(t *testing.T) {
 		t.Fatalf("24h query returned %d fine points, want ~%d", n, FineSlots)
 	}
 }
+
+func TestResizeKeepsNewest(t *testing.T) {
+	defer SetRetention(1, 30)
+	s := NewSeries()
+	base := int64(1_700_000_000) / 60 * 60
+	for i := int64(0); i < 1440; i++ {
+		s.Add(base+i*60, float64(i))
+	}
+	s.Tick(base + 1441*60)
+	SetRetention(2, 30)
+	st := &Store{M: map[string]*Series{"k": s}}
+	st.Resize()
+	if len(s.Fine.Vals) != 2880 && len(st.M["k"].Fine.Vals) != 2880 {
+		t.Fatalf("not resized")
+	}
+	pts := st.Query("k", base, base+1440*60)
+	last := pts[len(pts)-1]
+	if last.V != 1439 {
+		t.Fatalf("newest value lost: %+v", last)
+	}
+	SetRetention(1, 30)
+	st.Resize()
+	if n := len(st.M["k"].Fine.Vals); n != 1440 {
+		t.Fatalf("shrink: %d", n)
+	}
+}
