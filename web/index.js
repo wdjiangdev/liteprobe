@@ -138,7 +138,7 @@ function card(n) {
   const st = on ? `<span class="cst" title="已运行 ${fmtUptimeLong(r.uptime)}"><i class="sdot"></i>${fmtDur(r.uptime, true)}</span>`
     : `<span class="cst off" title="最后在线 ${n.last_seen ? new Date(n.last_seen * 1000).toLocaleString('zh-CN', { hour12: false }) : '-'}"><i class="sdot off"></i>离线 ${n.last_seen ? fmtDur(Date.now() / 1000 - n.last_seen, true) : '从未上线'}</span>`;
   const traffic = q != null ? mrow('配额', q, BT(n.traffic_quota), true) : '';
-  return `<div class="card ncard ${on ? '' : 'offline'}">
+  return `<div class="card ncard ${on ? '' : 'offline'}" data-href="${nodeLink(n)}">
   <div class="nch">${flag(n.country)}<a class="nname" href="${nodeLink(n)}" title="${esc(n.name + (n.public_remark ? '\n' + n.public_remark : ''))}">${esc(n.name)}</a>${st}</div>
   <div class="nsub"><span class="osv" title="${esc(n.os || '')}">${osIcon(n.os, 14)}<span>${esc(oi.short)}${n.virt ? ' · ' + esc(n.virt) : ''}${n.arch ? ' · ' + esc(n.arch) : ''}</span></span><span class="spacer"></span>${exp}</div>
   <div class="ncb">
@@ -191,7 +191,7 @@ function table(nodes) {
     const r = n.report || {}, on = n.online, q = quotaPct(n), e = expireInfo(n), price = priceStr(n), tags = ctags(n);
     const mem = pct(r.mem_used, r.mem_total), disk = pct(r.disk_used, r.disk_total);
     const lv = [r.load1, r.load5, r.load15].map(v => (+v || 0).toFixed(2)), load = `${lv[0]}<span class="l5"> ${lv[1]} ${lv[2]}</span>`;
-    return `<tr class="${on ? '' : 'off'}">
+    return `<tr class="${on ? '' : 'off'}" data-href="${nodeLink(n)}">
     <td class="c-name"><div class="tn">${flag(n.country)}<div class="tnm"><div class="tl1"><a href="${nodeLink(n)}" title="${esc(n.name + ((n.tags || []).length ? '\n标签：' + n.tags.map(t => t.text).join('、') : '') + (n.public_remark ? '\n' + n.public_remark : ''))}">${esc(n.name)}</a>${tags ? `<span class="ttags">${tags}</span>` : ''}</div>
       <small><span class="osv" title="${esc(n.os || '')}">${osIcon(n.os, 12)}</span>${specLine(n) || esc(osInfo(n.os).short)}</small></div></div></td>
     <td class="c-st"><div class="c2"><span class="stxt">${statusDot(n)}${on ? '在线' : '离线'}</span><small>${on ? fmtDur(r.uptime) : offFor(n)}</small></div></td>
@@ -209,7 +209,16 @@ function table(nodes) {
 // 表头点击（事件委托，刷新重绘后依然有效）
 $('#nodes').addEventListener('click', e => {
   if (e.target.closest('#sparkTg')) { sparkOn = !sparkOn; localStorage.setItem('lp-spark', sparkOn ? '1' : '0'); render(); return; }
-  const b = e.target.closest('.sk'); if (b) clickSort(b.dataset.k);
+  const b = e.target.closest('.sk'); if (b) { clickSort(b.dataset.k); return; }
+  // 点击卡片/行的任意位置进入节点详情（链接、按钮、选中文字时除外）
+  if (e.target.closest('a,button,input,select,label,summary')) return;
+  if (String(window.getSelection && window.getSelection()).trim()) return;
+  const row = e.target.closest('[data-href]'); if (!row) return;
+  if (e.ctrlKey || e.metaKey || e.button === 1) window.open(row.dataset.href, '_blank'); else location.href = row.dataset.href;
+});
+$('#nodes').addEventListener('auxclick', e => {
+  if (e.button !== 1 || e.target.closest('a,button')) return;
+  const row = e.target.closest('[data-href]'); if (row) window.open(row.dataset.href, '_blank');
 });
 function sortUI(nets) {
   const opts = '<option value="">默认排序</option>' + sortKeys(nets).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('');

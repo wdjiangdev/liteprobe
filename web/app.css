@@ -706,3 +706,8 @@ th small{font-size:10px;color:var(--muted);font-weight:400;margin-left:2px}
 .pchip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:999px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}
 .pchip b{font:600 10.5px var(--mono)}
 .ncb .pchips{margin-top:8px}
+
+/* 整行/整卡可点击进入详情 */
+#nodes [data-href]{cursor:pointer}
+#nodes tr[data-href]:hover td{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+#nodes .ncard[data-href]:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
