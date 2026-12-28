@@ -54,7 +54,7 @@ func (s *Server) newSession(r *http.Request) string {
 	}
 	s.store.D.Sessions = keep
 	s.store.mu.Unlock()
-	go s.store.Save()
+	s.store.Save()
 	return tok
 }
 
@@ -166,21 +166,25 @@ func (s *Server) checkSecondFactor(secret string, last int64, code string) bool 
 			s.store.D.Settings.TOTPLastUse = ctr
 		}
 		s.store.mu.Unlock()
-		go s.store.Save()
+		s.store.Save() // persist before answering: a replayed code must fail even after a crash
 		return true
 	}
 	h := hashCode(code)
+	used := false
 	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
 	for i, x := range s.store.D.Settings.TOTPBackup {
 		if x == h {
 			b := s.store.D.Settings.TOTPBackup
 			s.store.D.Settings.TOTPBackup = append(b[:i:i], b[i+1:]...)
-			go s.store.Save()
-			return true
+			used = true
+			break
 		}
 	}
-	return false
+	s.store.mu.Unlock()
+	if used {
+		s.store.Save()
+	}
+	return used
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
