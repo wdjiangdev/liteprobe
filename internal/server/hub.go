@@ -299,6 +299,12 @@ func (s *Server) onReport(id string, rep *proto.Report) {
 	h.Add(p+"in", ts, float64(rep.NetInRate))
 	h.Add(p+"out", ts, float64(rep.NetOutRate))
 	h.Add(p+"load", ts, rep.Load1)
+	if rep.SwapTotal > 0 {
+		h.Add(p+"swap", ts, float64(rep.SwapUsed)*100/float64(rep.SwapTotal))
+	}
+	h.Add(p+"tcp", ts, float64(rep.TCPConns))
+	h.Add(p+"udp", ts, float64(rep.UDPConns))
+	h.Add(p+"procs", ts, float64(rep.Procs))
 	for _, ns := range rep.Nets {
 		if ns.Avg >= 0 {
 			h.Add(p+"lat_"+ns.Key, ts, ns.Avg)

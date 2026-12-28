@@ -196,6 +196,7 @@ type NodeView struct {
 	Country      string        `json:"country"`
 	OS           string        `json:"os"`
 	Arch         string        `json:"arch"`
+	Kernel       string        `json:"kernel,omitempty"`
 	Virt         string        `json:"virt"`
 	CPUModel     string        `json:"cpu_model"`
 	CPUCores     int           `json:"cpu_cores"`
@@ -291,7 +292,7 @@ func (s *Server) publicState(admin bool) State {
 			continue
 		}
 		v := NodeView{ID: n.ID, Name: n.Name, Group: n.GroupID, Hidden: n.Hidden, Country: firstNonEmpty(n.Country, n.Info.Country),
-			OS: n.Info.OS, Arch: n.Info.Arch, Virt: n.Info.Virt, CPUModel: n.Info.CPUModel, CPUCores: n.Info.CPUCores,
+			OS: n.Info.OS, Arch: n.Info.Arch, Kernel: n.Info.Kernel, Virt: n.Info.Virt, CPUModel: n.Info.CPUModel, CPUCores: n.Info.CPUCores,
 			IPv4: n.Info.IPv4 != "", IPv6: n.Info.IPv6 != "", Version: n.Info.Version, LastSeen: n.Info.LastSeen,
 			TrafficUsed: n.Traffic.Used(n.Mode), TrafficIn: n.Traffic.In, TrafficOut: n.Traffic.Out,
 			TrafficQuota: uint64(n.QuotaGB * (1 << 30)), TrafficMode: firstNonEmpty(n.Mode, "sum"),
@@ -389,6 +390,8 @@ func rangeSec(r string) int64 {
 	switch r {
 	case "1h":
 		return 3600
+	case "4h":
+		return 4 * 3600
 	case "6h":
 		return 6 * 3600
 	case "7d":
@@ -446,7 +449,7 @@ func (s *Server) handleNodeHistory(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 404, "节点不存在")
 		return
 	}
-	keys := []string{"cpu", "mem", "disk", "load", "in", "out"}
+	keys := []string{"cpu", "mem", "swap", "disk", "load", "in", "out", "tcp", "udp", "procs"}
 	for _, nk := range []string{"ct", "cu", "cm"} {
 		keys = append(keys, "lat_"+nk, "loss_"+nk)
 	}
