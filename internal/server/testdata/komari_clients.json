@@ -1,0 +1,5 @@
+[
+ {"uuid":"11111111-aaaa-4bbb-8ccc-000000000001","name":"Tokyo ARM","ipv4":"203.0.113.10","ipv6":"2001:db8::10"},
+ {"uuid":"11111111-aaaa-4bbb-8ccc-000000000002","name":"Hong Kong VPS","ipv4":"198.51.100.20","ipv6":""},
+ {"uuid":"","name":"Frankfurt","ipv4":"","ipv6":"2001:DB8:0:0::30"}
+]

@@ -73,6 +73,14 @@ type Settings struct {
 	// that a reset or hand-rebuilt data.json still gets flags automatically.
 	NoGeo bool          `json:"no_geo"`
 	Alert AlertSettings `json:"alert"`
+	// RegToken is the global registration token: one install command for every
+	// machine. New machines land in the first group; a machine whose public IP
+	// (or --name) matches a pending imported node claims that node instead.
+	RegToken string `json:"reg_token"`
+	// local daily backup into <data>/backups
+	AutoBackup       bool `json:"auto_backup"`
+	AutoBackupKeep   int  `json:"auto_backup_keep"`    // keep newest N, default 7
+	AutoBackupNoHist bool `json:"auto_backup_no_hist"` // exclude history.gob
 }
 
 type Group struct {
@@ -126,6 +134,12 @@ type Node struct {
 	Remark       string   `json:"remark"`
 	Info         NodeInfo `json:"info"`
 	Traffic      Traffic  `json:"traffic"`
+	// Pending marks a node imported from another panel that no agent has
+	// claimed yet (待接入). ClaimIPs are the known public addresses an agent may
+	// claim it by; admin-only, never in public output.
+	Pending    bool     `json:"pending,omitempty"`
+	KomariUUID string   `json:"komari_uuid,omitempty"`
+	ClaimIPs   []string `json:"claim_ips,omitempty"`
 }
 
 type Service struct {
@@ -207,6 +221,12 @@ func LoadStore(path string) (*Store, error) {
 	if len(st.Nets) == 0 {
 		st.Nets = DefaultNets()
 	}
+	if st.RegToken == "" {
+		st.RegToken = RandHex(16)
+	}
+	if st.AutoBackupKeep <= 0 {
+		st.AutoBackupKeep = 7
+	}
 	a := &st.Alert
 	if a.OfflineSec == 0 {
 		*a = AlertSettings{OfflineSec: 60, CPU: 90, Mem: 90, Disk: 90, ResMinutes: 5, Loss: 30, Latency: 300,
@@ -275,6 +295,9 @@ func (s *Store) nodeByToken(tok string) *Node {
 }
 
 func (s *Store) groupByRegToken(tok string) *Group {
+	if tok != "" && tok == s.D.Settings.RegToken && len(s.D.Groups) > 0 {
+		return s.D.Groups[0]
+	}
 	for _, g := range s.D.Groups {
 		if g.RegToken != "" && g.RegToken == tok {
 			return g

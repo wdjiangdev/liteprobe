@@ -33,7 +33,8 @@ type Options struct {
 	Root       string // fs root for disk stats
 	Version    string
 	NoUpdate   bool
-	Insecure   bool // skip TLS verification (self-signed servers)
+	Insecure   bool   // skip TLS verification (self-signed servers)
+	Name       string // optional node name used when registering with a registration token
 }
 
 type savedConfig struct {
@@ -165,7 +166,7 @@ func (a *Agent) session(ctx context.Context) error {
 		conn.Close()
 	}()
 
-	h := proto.Hello{Token: a.opt.Token, Version: a.opt.Version}
+	h := proto.Hello{Token: a.opt.Token, Version: a.opt.Version, Name: a.opt.Name}
 	a.col.HostInfo(&h)
 	a.mu.Lock()
 	h.IPv4, h.IPv6 = a.ipv4, a.ipv6

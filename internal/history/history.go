@@ -7,6 +7,7 @@ package history
 import (
 	"compress/gzip"
 	"encoding/gob"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -240,20 +241,47 @@ func (st *Store) DeletePrefix(prefix string) {
 	}
 }
 
-func (st *Store) Save(path string) error {
+// Encode writes the whole store as gzip-compressed gob (the history.gob format).
+func (st *Store) Encode(w io.Writer) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	zw := gzip.NewWriter(w)
+	if err := gob.NewEncoder(zw).Encode(st.M); err != nil {
+		return err
+	}
+	return zw.Close()
+}
+
+// Decode reads data written by Encode/Save without touching any store.
+func Decode(r io.Reader) (map[string]*Series, error) {
+	zr, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]*Series{}
+	if err := gob.NewDecoder(zr).Decode(&m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// Replace swaps in a decoded series map (live restore).
+func (st *Store) Replace(m map[string]*Series) {
+	if m == nil {
+		m = map[string]*Series{}
+	}
+	st.mu.Lock()
+	st.M = m
+	st.mu.Unlock()
+}
+
+func (st *Store) Save(path string) error {
 	tmp := path + ".tmp"
 	f, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
-	zw := gzip.NewWriter(f)
-	if err := gob.NewEncoder(zw).Encode(st.M); err != nil {
-		f.Close()
-		return err
-	}
-	if err := zw.Close(); err != nil {
+	if err := st.Encode(f); err != nil {
 		f.Close()
 		return err
 	}
@@ -277,16 +305,10 @@ func (st *Store) Load(path string) error {
 		return err
 	}
 	defer f.Close()
-	zr, err := gzip.NewReader(f)
+	m, err := Decode(f)
 	if err != nil {
 		return err
 	}
-	m := map[string]*Series{}
-	if err := gob.NewDecoder(zr).Decode(&m); err != nil {
-		return err
-	}
-	st.mu.Lock()
-	st.M = m
-	st.mu.Unlock()
+	st.Replace(m)
 	return nil
 }

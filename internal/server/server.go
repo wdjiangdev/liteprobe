@@ -85,6 +85,8 @@ type Server struct {
 	traces  map[string]*traceEntry
 	svcNext map[string]time.Time
 
+	restoreMu sync.Mutex
+
 	loginMu    sync.Mutex
 	loginFails map[string][]time.Time
 }
@@ -178,6 +180,9 @@ func (s *Server) loop(ctx context.Context) {
 			if n%120 == 30 {
 				s.retryGeo()
 			}
+			if n%60 == 45 {
+				s.maybeAutoBackup(now)
+			}
 			if n%60 == 0 {
 				if err := s.store.Save(); err != nil {
 					log.Printf("save: %v", err)
@@ -219,6 +224,9 @@ func (s *Server) evalAlerts(now time.Time) {
 	as := s.store.D.Settings.Alert
 	var inputs []RuleInput
 	for _, n := range s.store.D.Nodes {
+		if n.Pending {
+			continue
+		}
 		in := RuleInput{ID: n.ID, Name: n.Name, Muted: n.Mute, EverSeen: n.Info.LastSeen > 0,
 			DaysLeft: s.daysLeft(n.Expire, now), TrafficUsed: n.Traffic.Used(n.Mode), TrafficQuota: uint64(n.QuotaGB * (1 << 30))}
 		s.mu.Lock()

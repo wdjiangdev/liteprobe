@@ -89,14 +89,14 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		ws.Close()
 		return
 	}
-	node, newToken := s.authAgent(hello)
+	remote := clientIP(r)
+	node, newToken := s.authAgent(hello, remote)
 	if node == nil {
 		b, _ := proto.Encode(proto.TypeError, "invalid token")
 		ws.WriteMessage(websocket.TextMessage, b)
 		ws.Close()
 		return
 	}
-	remote := clientIP(r)
 	c := &agentConn{ws: ws, send: make(chan []byte, 64), nodeID: node.ID, arch: hello.Arch, closed: make(chan struct{})}
 	go c.writer()
 
@@ -232,9 +232,10 @@ func proto2info(h proto.Hello, old NodeInfo) NodeInfo {
 		Country: old.Country, Version: h.Version, LastSeen: old.LastSeen}
 }
 
-// authAgent resolves a node token, or registers a new node from a group
-// registration token (re-using an existing node with the same machine id).
-func (s *Server) authAgent(h proto.Hello) (*Node, string) {
+// authAgent resolves a node token, or registers a machine from a registration
+// token (global or group). Order: same machine id → claim a pending imported
+// node by public IP → claim one by exact --name → create a new node.
+func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string) {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
 	if h.Token == "" {
@@ -247,21 +248,63 @@ func (s *Server) authAgent(h proto.Hello) (*Node, string) {
 	if g == nil {
 		return nil, ""
 	}
+	global := h.Token == s.store.D.Settings.RegToken
 	if h.MachineID != "" {
 		for _, n := range s.store.D.Nodes {
-			if n.GroupID == g.ID && n.Info.MachineID == h.MachineID {
+			if (global || n.GroupID == g.ID) && n.Info.MachineID == h.MachineID {
 				return n, n.Token
 			}
 		}
 	}
-	name := h.Hostname
+	if n := s.store.claimPending(h, remote); n != nil {
+		return n, n.Token
+	}
+	name := strings.TrimSpace(h.Name)
+	if name == "" {
+		name = h.Hostname
+	}
 	if name == "" || name == "(none)" || name == "localhost" {
 		name = "node-" + RandHex(2)
 	}
-	n := &Node{ID: NewID(), Name: name, Token: RandHex(16), GroupID: g.ID, ResetDay: 1, Mode: "sum", Currency: "CNY", Sort: len(s.store.D.Nodes)}
+	n := &Node{ID: NewID(), Name: clip(name, 100), Token: RandHex(16), GroupID: g.ID, ResetDay: 1, Mode: "sum", Currency: "CNY", Sort: len(s.store.D.Nodes)}
 	s.store.D.Nodes = append(s.store.D.Nodes, n)
 	log.Printf("auto-registered node %s (%s) in group %s", name, n.ID, g.Name)
 	return n, n.Token
+}
+
+// claimPending binds a registering agent to a pending imported node whose known
+// public IP matches the agent's (reported or connection) address, or whose name
+// equals --name. Caller holds the store write lock.
+func (s *Store) claimPending(h proto.Hello, remote string) *Node {
+	var mine []string
+	for _, ip := range normIPs([]string{h.IPv4, h.IPv6, remote}) {
+		if p := net.ParseIP(ip); p != nil && !p.IsLoopback() && !p.IsPrivate() && !p.IsUnspecified() {
+			mine = append(mine, ip)
+		}
+	}
+	claim := func(n *Node, how string) *Node {
+		n.Pending = false
+		log.Printf("node %s (%s) claimed by agent %s via %s", n.Name, n.ID, h.Hostname, how)
+		return n
+	}
+	for _, n := range s.D.Nodes {
+		if !n.Pending {
+			continue
+		}
+		for _, ip := range mine {
+			if contains(n.ClaimIPs, ip) {
+				return claim(n, "IP")
+			}
+		}
+	}
+	if name := strings.TrimSpace(h.Name); name != "" {
+		for _, n := range s.D.Nodes {
+			if n.Pending && strings.TrimSpace(n.Name) == name {
+				return claim(n, "name")
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) onReport(id string, rep *proto.Report) {

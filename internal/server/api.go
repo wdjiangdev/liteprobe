@@ -69,6 +69,13 @@ func (s *Server) routes() http.Handler {
 	a("POST /api/admin/alert/test", s.handleAlertTest)
 	a("POST /api/admin/trace", s.handleTraceStart)
 	a("GET /api/admin/trace", s.handleTraceGet)
+	a("GET /api/admin/backup", s.handleBackupExport)
+	a("POST /api/admin/restore", s.handleBackupImport)
+	a("GET /api/admin/backups", s.handleLocalBackups)
+	a("POST /api/admin/backups", s.handleLocalBackupNow)
+	a("GET /api/admin/backups/{name}", s.handleLocalBackupGet)
+	a("POST /api/admin/komari/preview", s.handleKomariPreview)
+	a("POST /api/admin/komari/import", s.handleKomariImport)
 
 	sub, _ := fs.Sub(s.opt.Web, "web")
 	files := http.FileServer(http.FS(sub))
@@ -222,6 +229,7 @@ type NodeView struct {
 	Labels       string        `json:"labels,omitempty"`
 	Tags         []TagView     `json:"tags,omitempty"`
 	PublicRemark string        `json:"public_remark,omitempty"`
+	Pending      bool          `json:"pending,omitempty"` // admin only
 }
 
 // TagView is one public homepage tag; Color is a palette name (see tagColors).
@@ -289,7 +297,7 @@ func (s *Server) publicState(admin bool) State {
 	defer s.mu.Unlock()
 	for _, n := range nodes {
 		names[n.ID] = n.Name
-		if n.Hidden && !admin {
+		if (n.Hidden || n.Pending) && !admin {
 			continue
 		}
 		v := NodeView{ID: n.ID, Name: n.Name, Group: n.GroupID, Hidden: n.Hidden, Country: firstNonEmpty(n.Country, n.Info.Country),
@@ -299,7 +307,7 @@ func (s *Server) publicState(admin bool) State {
 			TrafficQuota: uint64(n.QuotaGB * (1 << 30)), TrafficMode: firstNonEmpty(n.Mode, "sum"),
 			TrafficReset: NextReset(now.In(s.loc), n.ResetDay).Unix(),
 			Expire:       n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels,
-			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark}
+			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark, Pending: n.Pending && admin}
 		if d := s.daysLeft(n.Expire, now); d != -9999 {
 			v.DaysLeft = &d
 			if rv, ok := RemainValue(n.Price, n.Cycle, d); ok {
@@ -444,7 +452,7 @@ func (s *Server) canSeeNode(id string, admin bool) bool {
 	s.store.mu.RLock()
 	defer s.store.mu.RUnlock()
 	n := s.store.node(id)
-	return n != nil && (!n.Hidden || admin)
+	return n != nil && ((!n.Hidden && !n.Pending) || admin)
 }
 
 func (s *Server) handleNodeHistory(w http.ResponseWriter, r *http.Request) {
@@ -649,6 +657,20 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			st.NoGeo = !on
 		case "alert":
 			json.Unmarshal(v, &st.Alert)
+		case "reg_token":
+			var t string
+			if json.Unmarshal(v, &t) == nil && t == "reset" {
+				st.RegToken = RandHex(16)
+			}
+		case "auto_backup":
+			json.Unmarshal(v, &st.AutoBackup)
+		case "auto_backup_no_hist":
+			json.Unmarshal(v, &st.AutoBackupNoHist)
+		case "auto_backup_keep":
+			json.Unmarshal(v, &st.AutoBackupKeep)
+			if st.AutoBackupKeep < 1 || st.AutoBackupKeep > 365 {
+				st.AutoBackupKeep = 7
+			}
 		case "nets":
 			var nets []NetTarget
 			if json.Unmarshal(v, &nets) == nil {
@@ -694,6 +716,9 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 	}
 	n.ResetDay, n.QuotaGB, n.Expire, n.Price, n.Currency, n.Cycle, n.Labels = req.ResetDay, req.QuotaGB, req.Expire, req.Price, req.Currency, NormCycle(req.Cycle), req.Labels
 	n.Tags, n.PublicRemark, n.Remark = clip(req.Tags, 300), clip(req.PublicRemark, 300), clip(req.Remark, 2000)
+	if req.ClaimIPs != nil {
+		n.ClaimIPs = normIPs(req.ClaimIPs)
+	}
 	switch req.Mode {
 	case "in", "out", "max", "sum":
 		n.Mode = req.Mode

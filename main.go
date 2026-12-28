@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/wdjiangdev/liteprobe/internal/agent"
 	"github.com/wdjiangdev/liteprobe/internal/server"
@@ -34,8 +35,10 @@ func usage() {
 
 用法:
   liteprobe server [--listen 127.0.0.1:8090] [--data ./data] [--dist DIR] [--password PASS]
-  liteprobe agent  --server https://probe.example.com --token TOKEN [--config FILE] [--proc /host/proc]
+  liteprobe agent  --server https://probe.example.com --token TOKEN [--name 名称] [--config FILE] [--proc /host/proc]
   liteprobe passwd --data ./data --password NEWPASS
+  liteprobe backup --data ./data -o FILE [--no-history]
+  liteprobe restore --data ./data FILE        （先停止服务）
   liteprobe version
 `, version)
 }
@@ -84,8 +87,9 @@ func main() {
 		root := fs.String("root", env("LP_ROOT", "/"), "filesystem root for disk usage (e.g. /host/root)")
 		noUp := fs.Bool("no-update", os.Getenv("LP_NO_UPDATE") == "1", "disable self-update")
 		insecure := fs.Bool("insecure", false, "skip TLS verification")
+		name := fs.String("name", env("LP_NAME", ""), "node name when registering with a registration token (also claims a pending imported node with this exact name)")
 		fs.Parse(os.Args[2:])
-		a := agent.New(agent.Options{Server: *srv, Token: *tok, ConfigPath: *cfg, Proc: *proc, Root: *root, Version: version, NoUpdate: *noUp, Insecure: *insecure})
+		a := agent.New(agent.Options{Server: *srv, Token: *tok, ConfigPath: *cfg, Proc: *proc, Root: *root, Version: version, NoUpdate: *noUp, Insecure: *insecure, Name: *name})
 		if err := a.Run(ctx); err != nil {
 			log.Fatal(err)
 		}
@@ -110,6 +114,50 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Println("管理员密码已更新（请确保执行前已停止服务：systemctl stop liteprobe，然后再启动）")
+	case "backup":
+		fs := flag.NewFlagSet("backup", flag.ExitOnError)
+		data := fs.String("data", env("LP_DATA", "./data"), "data directory")
+		out := fs.String("o", "", "output file (default liteprobe-backup-YYYYMMDD-HHMM.tar.gz)")
+		noHist := fs.Bool("no-history", false, "exclude history.gob")
+		fs.Parse(os.Args[2:])
+		if *out == "" {
+			*out = server.BackupName(time.Now(), nil)
+		}
+		f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := server.CreateBackupFromDir(f, *data, version, !*noHist); err != nil {
+			f.Close()
+			os.Remove(*out)
+			log.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("备份已写入", *out)
+	case "restore":
+		fs := flag.NewFlagSet("restore", flag.ExitOnError)
+		data := fs.String("data", env("LP_DATA", "./data"), "data directory")
+		fs.Parse(os.Args[2:])
+		if fs.NArg() != 1 {
+			log.Fatal("用法: liteprobe restore --data DIR FILE")
+		}
+		fmt.Fprintln(os.Stderr, "注意：恢复前请先停止服务（systemctl stop liteprobe），否则运行中的服务会把旧数据写回。恢复完成后再启动。")
+		f, err := os.Open(fs.Arg(0))
+		if err != nil {
+			log.Fatal(err)
+		}
+		b, err := server.ReadBackup(f)
+		f.Close()
+		if err != nil {
+			log.Fatal(err)
+		}
+		ts, err := server.RestoreToDir(*data, b, "")
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("已恢复：%d 个节点、%d 个分组，历史数据：%v；旧数据保存在 data.json.pre-import-%s\n", b.Nodes, b.Groups, b.Hist != nil, ts)
 	case "version", "-v", "--version":
 		fmt.Println(version)
 	default:
