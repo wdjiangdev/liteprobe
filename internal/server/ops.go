@@ -1,0 +1,424 @@
+package server
+
+import (
+	"encoding/json"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ---------- auto renew ----------
+
+// AdvanceExpire moves an expired date forward by whole billing cycles until it
+// is today or later. Returns the input unchanged when it has not passed or the
+// cycle has no fixed length.
+func AdvanceExpire(expire, cycle string, today time.Time) (string, bool) {
+	m := CycleMonths(cycle)
+	if m == 0 || expire == "" {
+		return expire, false
+	}
+	t, err := time.ParseInLocation("2006-01-02", expire, today.Location())
+	if err != nil {
+		return expire, false
+	}
+	day := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, today.Location())
+	if !t.Before(day) {
+		return expire, false
+	}
+	orig := t.Day()
+	for i := 1; i <= 1200 && t.Before(day); i++ {
+		// add months from the original date to keep month-end dates stable (31 → 30 → 31)
+		t0, _ := time.ParseInLocation("2006-01-02", expire, today.Location())
+		y, mo := t0.Year(), int(t0.Month())+m*i
+		y += (mo - 1) / 12
+		mo = (mo-1)%12 + 1
+		last := time.Date(y, time.Month(mo)+1, 0, 0, 0, 0, 0, today.Location()).Day()
+		d := orig
+		if d > last {
+			d = last
+		}
+		t = time.Date(y, time.Month(mo), d, 0, 0, 0, 0, today.Location())
+	}
+	return t.Format("2006-01-02"), true
+}
+
+func (s *Server) autoRenew(now time.Time) {
+	today := now.In(s.loc)
+	var logs []string
+	s.store.mu.Lock()
+	for _, n := range s.store.D.Nodes {
+		if !n.AutoRenew || n.Pending {
+			continue
+		}
+		if e, ok := AdvanceExpire(n.Expire, n.Cycle, today); ok {
+			logs = append(logs, n.Name+"："+n.Expire+" → "+e)
+			n.Expire = e
+			s.alert.Forget("n:" + n.ID + ":renew")
+		}
+	}
+	s.store.mu.Unlock()
+	for _, l := range logs {
+		log.Printf("auto renew %s", l)
+		s.audit(nil, "auto_renew", l, true)
+	}
+	if len(logs) > 0 {
+		s.store.Save()
+	}
+}
+
+// ---------- batch operations ----------
+
+func (s *Server) handleNodeBatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs     []string
+		Op      string
+		GroupID string `json:"group_id"`
+	}
+	if err := decode(r, &req); err != nil || len(req.IDs) == 0 {
+		httpErr(w, 400, "请选择节点")
+		return
+	}
+	sel := map[string]bool{}
+	for _, id := range req.IDs {
+		sel[id] = true
+	}
+	if req.Op == "export" {
+		writeJSON(w, map[string]any{"ok": true, "nodes": s.exportNodes(sel)})
+		return
+	}
+	s.store.mu.Lock()
+	if req.Op == "move" && s.store.group(req.GroupID) == nil {
+		s.store.mu.Unlock()
+		httpErr(w, 400, "分组不存在")
+		return
+	}
+	n := 0
+	var deleted []string
+	keep := s.store.D.Nodes[:0]
+	for _, nd := range s.store.D.Nodes {
+		if !sel[nd.ID] {
+			keep = append(keep, nd)
+			continue
+		}
+		n++
+		switch req.Op {
+		case "move":
+			nd.GroupID = req.GroupID
+		case "hide":
+			nd.Hidden = true
+		case "unhide":
+			nd.Hidden = false
+		case "mute":
+			nd.Mute = true
+		case "unmute":
+			nd.Mute = false
+		case "renew_on":
+			nd.AutoRenew = true
+		case "renew_off":
+			nd.AutoRenew = false
+		case "delete":
+			deleted = append(deleted, nd.ID)
+			continue
+		default:
+			s.store.mu.Unlock()
+			httpErr(w, 400, "未知操作")
+			return
+		}
+		keep = append(keep, nd)
+	}
+	s.store.D.Nodes = keep
+	s.store.mu.Unlock()
+	for _, id := range deleted {
+		if c := s.conn(id); c != nil {
+			c.ws.Close()
+		}
+		s.mu.Lock()
+		delete(s.rt, id)
+		s.mu.Unlock()
+		s.hist.DeletePrefix("n:" + id + ":")
+		s.alert.Forget("n:" + id + ":")
+	}
+	if req.Op == "mute" {
+		for id := range sel {
+			s.alert.Forget("n:" + id + ":")
+		}
+	}
+	s.store.Save()
+	s.pushConfigAll()
+	writeJSON(w, map[string]any{"ok": true, "count": n})
+}
+
+// ExportNode is one row of a node export (no agent token, no claim IPs).
+type ExportNode struct {
+	Name         string  `json:"name"`
+	Group        string  `json:"group"`
+	Country      string  `json:"country"`
+	Online       bool    `json:"online"`
+	Pending      bool    `json:"pending"`
+	Hidden       bool    `json:"hidden"`
+	Mute         bool    `json:"mute"`
+	OS           string  `json:"os"`
+	Arch         string  `json:"arch"`
+	IPv4         string  `json:"ipv4"`
+	IPv6         string  `json:"ipv6"`
+	Version      string  `json:"version"`
+	Expire       string  `json:"expire"`
+	AutoRenew    bool    `json:"auto_renew"`
+	Price        float64 `json:"price"`
+	Currency     string  `json:"currency"`
+	Cycle        string  `json:"cycle"`
+	QuotaGB      float64 `json:"quota_gb"`
+	Labels       string  `json:"labels"`
+	Tags         string  `json:"tags"`
+	PublicRemark string  `json:"public_remark"`
+	Remark       string  `json:"remark"`
+}
+
+func (s *Server) exportNodes(sel map[string]bool) []ExportNode {
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	out := []ExportNode{}
+	for _, n := range s.store.D.Nodes {
+		if !sel[n.ID] {
+			continue
+		}
+		g := ""
+		if gr := s.store.group(n.GroupID); gr != nil {
+			g = gr.Name
+		}
+		out = append(out, ExportNode{Name: n.Name, Group: g, Country: firstNonEmpty(n.Country, n.Info.Country), Online: s.nodeOnline(n.ID),
+			Pending: n.Pending, Hidden: n.Hidden, Mute: n.Mute, OS: n.Info.OS, Arch: n.Info.Arch, IPv4: n.Info.IPv4, IPv6: n.Info.IPv6,
+			Version: n.Info.Version, Expire: n.Expire, AutoRenew: n.AutoRenew, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle,
+			QuotaGB: n.QuotaGB, Labels: n.Labels, Tags: n.Tags, PublicRemark: n.PublicRemark, Remark: n.Remark})
+	}
+	return out
+}
+
+// ---------- data size & cleanup ----------
+
+func fileSize(p string) int64 {
+	if fi, err := os.Stat(p); err == nil {
+		return fi.Size()
+	}
+	return 0
+}
+
+func dirSize(p string) (int64, int) {
+	var total int64
+	n := 0
+	filepath.Walk(p, func(_ string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() {
+			total += fi.Size()
+			n++
+		}
+		return nil
+	})
+	return total, n
+}
+
+func (s *Server) handleDataStats(w http.ResponseWriter, r *http.Request) {
+	dir := s.opt.DataDir
+	series, mem := s.hist.Stats()
+	bk, bkN := dirSize(s.backupDir())
+	var pre int64
+	m, _ := filepath.Glob(filepath.Join(dir, "*.pre-import-*"))
+	for _, p := range m {
+		pre += fileSize(p)
+	}
+	writeJSON(w, map[string]any{"ok": true,
+		"data_json": fileSize(filepath.Join(dir, "data.json")), "history_gob": fileSize(s.histPath()),
+		"audit_log": fileSize(s.auditPath()), "backups": bk, "backups_count": bkN, "pre_import": pre, "pre_import_count": len(m),
+		"series": series, "history_mem": mem, "orphans": len(s.orphanSeries())})
+}
+
+// orphanSeries lists history keys whose node, service or ping task no longer exists.
+func (s *Server) orphanSeries() []string {
+	s.store.mu.RLock()
+	live := map[string]bool{}
+	for _, n := range s.store.D.Nodes {
+		live["n:"+n.ID] = true
+	}
+	for _, sv := range s.store.D.Services {
+		live["s:"+sv.ID] = true
+	}
+	for _, p := range s.store.D.PingTasks {
+		live["p:"+p.ID] = true
+	}
+	s.store.mu.RUnlock()
+	var out []string
+	for _, k := range s.hist.Keys("") {
+		parts := strings.SplitN(k, ":", 3)
+		if len(parts) < 2 || !live[parts[0]+":"+parts[1]] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// handleDataCleanup: {"orphans":true,"pre_import":true,"history":false}
+func (s *Server) handleDataCleanup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Orphans, PreImport, History bool
+	}
+	decode(r, &req)
+	res := map[string]any{"ok": true}
+	if req.History {
+		res["series"] = s.hist.Retain(func(string) bool { return false })
+	} else if req.Orphans {
+		orph := map[string]bool{}
+		for _, k := range s.orphanSeries() {
+			orph[k] = true
+		}
+		res["series"] = s.hist.Retain(func(k string) bool { return !orph[k] })
+	}
+	if req.PreImport {
+		m, _ := filepath.Glob(filepath.Join(s.opt.DataDir, "*.pre-import-*"))
+		for _, p := range m {
+			os.Remove(p)
+		}
+		res["files"] = len(m)
+	}
+	if err := s.hist.Save(s.histPath()); err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+// ---------- dashboard ----------
+
+type dashNode struct {
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Country string  `json:"country"`
+	Value   float64 `json:"value"`
+	Extra   string  `json:"extra,omitempty"`
+}
+
+type dashExpire struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Expire    string  `json:"expire"`
+	Days      int     `json:"days"`
+	Price     float64 `json:"price"`
+	Currency  string  `json:"currency"`
+	Cycle     string  `json:"cycle"`
+	AutoRenew bool    `json:"auto_renew"`
+}
+
+type dashNet struct {
+	ID, Name, Country string
+	Key, Line         string
+	Avg, Loss         float64
+}
+
+func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	from := now.Add(-24 * time.Hour).Unix()
+	type nodeSnap struct {
+		n      Node
+		online bool
+		cpu    float64
+		mem    float64
+		nets   []NetView
+	}
+	st := s.publicState(true)
+	online := map[string]NodeView{}
+	for _, v := range st.Nodes {
+		online[v.ID] = v
+	}
+	s.store.mu.RLock()
+	var total, on, pend, hidden int
+	var expiring []dashExpire
+	var cpus, mems, traffic []dashNode
+	var nets []dashNet
+	var in24, out24 float64
+	for _, n := range s.store.D.Nodes {
+		if n.Pending {
+			pend++
+			continue
+		}
+		total++
+		if n.Hidden {
+			hidden++
+		}
+		cc := firstNonEmpty(n.Country, n.Info.Country)
+		if d := s.daysLeft(n.Expire, now); d != -9999 && d <= 30 {
+			expiring = append(expiring, dashExpire{n.ID, n.Name, n.Expire, d, n.Price, n.Currency, n.Cycle, n.AutoRenew})
+		}
+		var ti, to float64
+		for _, p := range s.hist.Query("n:"+n.ID+":in", from, now.Unix()) {
+			if !math.IsNaN(float64(p.V)) {
+				ti += float64(p.V) * 60
+			}
+		}
+		for _, p := range s.hist.Query("n:"+n.ID+":out", from, now.Unix()) {
+			if !math.IsNaN(float64(p.V)) {
+				to += float64(p.V) * 60
+			}
+		}
+		in24 += ti
+		out24 += to
+		if ti+to > 0 {
+			traffic = append(traffic, dashNode{ID: n.ID, Name: n.Name, Country: cc, Value: ti + to})
+		}
+		v, ok := online[n.ID]
+		if !ok || !v.Online || v.Report == nil {
+			continue
+		}
+		on++
+		cpus = append(cpus, dashNode{ID: n.ID, Name: n.Name, Country: cc, Value: v.Report.CPU})
+		if v.Report.MemTotal > 0 {
+			mems = append(mems, dashNode{ID: n.ID, Name: n.Name, Country: cc, Value: float64(v.Report.MemUsed) * 100 / float64(v.Report.MemTotal)})
+		}
+		for _, nv := range v.Nets {
+			if nv.Avg >= 0 || nv.Loss > 0 {
+				nets = append(nets, dashNet{n.ID, n.Name, cc, nv.Key, nv.Name, nv.Avg, nv.Loss})
+			}
+		}
+	}
+	s.store.mu.RUnlock()
+	top := func(l []dashNode, k int) []dashNode {
+		sort.Slice(l, func(i, j int) bool { return l[i].Value > l[j].Value })
+		if len(l) > k {
+			l = l[:k]
+		}
+		return l
+	}
+	sort.Slice(expiring, func(i, j int) bool { return expiring[i].Days < expiring[j].Days })
+	// worst lines: highest loss, then highest latency (timeouts count as worst)
+	sort.Slice(nets, func(i, j int) bool {
+		if nets[i].Loss != nets[j].Loss {
+			return nets[i].Loss > nets[j].Loss
+		}
+		ai, aj := nets[i].Avg, nets[j].Avg
+		if ai < 0 {
+			ai = math.MaxFloat64
+		}
+		if aj < 0 {
+			aj = math.MaxFloat64
+		}
+		return ai > aj
+	})
+	if len(nets) > 8 {
+		nets = nets[:8]
+	}
+	var netOut []map[string]any
+	for _, x := range nets {
+		netOut = append(netOut, map[string]any{"id": x.ID, "name": x.Name, "country": x.Country, "key": x.Key, "line": x.Line, "avg": x.Avg, "loss": x.Loss})
+	}
+	events := s.alert.Recent()
+	if len(events) > 8 {
+		events = events[len(events)-8:]
+	}
+	b, _ := json.Marshal(map[string]any{"ok": true, "total": total, "online": on, "offline": total - on, "pending": pend, "hidden": hidden,
+		"expiring": expiring, "traffic_in": in24, "traffic_out": out24, "traffic_top": top(traffic, 5),
+		"cpu_top": top(cpus, 5), "mem_top": top(mems, 5), "nets": netOut, "events": events})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Write(b)
+}

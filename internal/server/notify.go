@@ -1,0 +1,295 @@
+package server
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/smtp"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Channel is one notification destination.
+//
+//	telegram: Token + Chat
+//	webhook:  URL (POST JSON {event,title,text})
+//	bark:     URL (server, default https://api.day.app) + Token (device key)
+//	wecom / dingtalk / feishu: URL (group robot webhook), Secret (optional signing secret for dingtalk/feishu)
+//	smtp:     Host, Port, User, Pass, From, To (comma separated), TLS: ssl | starttls | none
+type Channel struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Enabled bool   `json:"enabled"`
+	URL     string `json:"url,omitempty"`
+	Token   string `json:"token,omitempty"`
+	Chat    string `json:"chat,omitempty"`
+	Secret  string `json:"secret,omitempty"`
+	Host    string `json:"host,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	User    string `json:"user,omitempty"`
+	Pass    string `json:"pass,omitempty"`
+	From    string `json:"from,omitempty"`
+	To      string `json:"to,omitempty"`
+	TLS     string `json:"tls,omitempty"`
+}
+
+var channelTypes = map[string]bool{"telegram": true, "webhook": true, "bark": true, "wecom": true, "dingtalk": true, "feishu": true, "smtp": true}
+
+const (
+	DefaultTitleTpl = "{{title}} · {{site}}"
+	DefaultBodyTpl  = "{{message}}\n时间：{{time}}"
+)
+
+var stateNames = map[string]string{"firing": "告警", "repeat": "持续告警", "resolved": "恢复"}
+
+// RenderTemplate fills {{var}} placeholders.
+func RenderTemplate(tpl string, e Event, site string, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	r := strings.NewReplacer(
+		"{{title}}", e.Title, "{{message}}", e.Message, "{{node}}", e.NodeName, "{{kind}}", KINDNames[e.Kind],
+		"{{state}}", stateNames[e.State], "{{site}}", site,
+		"{{time}}", time.Unix(e.Time, 0).In(loc).Format("2006-01-02 15:04:05"))
+	return r.Replace(tpl)
+}
+
+// KINDNames are the Chinese labels of event kinds.
+var KINDNames = map[string]string{"offline": "上下线", "cpu": "CPU", "mem": "内存", "disk": "硬盘", "loss": "丢包", "latency": "延迟",
+	"traffic": "流量", "renew": "到期", "service": "服务", "ssl": "证书", "test": "测试"}
+
+// notify delivers an event to its channels (all enabled ones when none listed).
+func (s *Server) notify(as AlertSettings, e Event) error {
+	s.store.mu.RLock()
+	site := s.store.D.Settings.SiteTitle
+	s.store.mu.RUnlock()
+	title := RenderTemplate(as.TitleTpl, e, site, s.loc)
+	body := RenderTemplate(as.BodyTpl, e, site, s.loc)
+	var errs []string
+	sent := 0
+	for _, ch := range as.Channels {
+		if !ch.Enabled || (len(e.Channels) > 0 && !contains(e.Channels, ch.ID)) {
+			continue
+		}
+		sent++
+		if err := sendChannel(ch, e, title, body); err != nil {
+			errs = append(errs, ch.Name+": "+err.Error())
+		}
+	}
+	if sent == 0 {
+		errs = append(errs, "没有可用的通知渠道")
+	}
+	if len(errs) > 0 {
+		log.Printf("notify %s: %s", e.Key, strings.Join(errs, "; "))
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func postJSON(u string, v any) error {
+	b, _ := json.Marshal(v)
+	resp, err := httpClient.Post(u, "application/json", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 2000))
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(rb)))
+	}
+	// robots answer 200 with an error code in the body
+	var r struct {
+		ErrCode *int   `json:"errcode"`
+		ErrMsg  string `json:"errmsg"`
+		Code    *int   `json:"code"`
+		Msg     string `json:"msg"`
+	}
+	if json.Unmarshal(rb, &r) == nil {
+		if r.ErrCode != nil && *r.ErrCode != 0 {
+			return fmt.Errorf("errcode %d %s", *r.ErrCode, r.ErrMsg)
+		}
+		if r.Code != nil && *r.Code != 0 && *r.Code != 200 {
+			return fmt.Errorf("code %d %s", *r.Code, r.Msg)
+		}
+	}
+	return nil
+}
+
+func hmacB64(key, msg string) string {
+	m := hmac.New(sha256.New, []byte(key))
+	m.Write([]byte(msg))
+	return base64.StdEncoding.EncodeToString(m.Sum(nil))
+}
+
+func sendChannel(ch *Channel, e Event, title, body string) error {
+	text := title + "\n" + body
+	switch ch.Type {
+	case "telegram":
+		if ch.Token == "" || ch.Chat == "" {
+			return errors.New("缺少 Bot Token 或 Chat ID")
+		}
+		form := url.Values{"chat_id": {ch.Chat}, "text": {text}, "disable_web_page_preview": {"true"}}
+		resp, err := httpClient.PostForm("https://api.telegram.org/bot"+ch.Token+"/sendMessage", form)
+		if err != nil {
+			return errors.New(strings.ReplaceAll(err.Error(), ch.Token, "***"))
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+			return fmt.Errorf("HTTP %d %s", resp.StatusCode, b)
+		}
+		return nil
+	case "webhook":
+		if ch.URL == "" {
+			return errors.New("缺少 URL")
+		}
+		return postJSON(ch.URL, map[string]any{"event": e, "title": title, "text": body})
+	case "bark":
+		if ch.Token == "" {
+			return errors.New("缺少 Device Key")
+		}
+		base := strings.TrimRight(firstNonEmpty(ch.URL, "https://api.day.app"), "/")
+		return postJSON(base+"/push", map[string]any{"device_key": ch.Token, "title": title, "body": body, "group": "LiteProbe"})
+	case "wecom":
+		if ch.URL == "" {
+			return errors.New("缺少 Webhook 地址")
+		}
+		return postJSON(ch.URL, map[string]any{"msgtype": "text", "text": map[string]string{"content": text}})
+	case "dingtalk":
+		if ch.URL == "" {
+			return errors.New("缺少 Webhook 地址")
+		}
+		u := ch.URL
+		if ch.Secret != "" {
+			ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
+			sep := "?"
+			if strings.Contains(u, "?") {
+				sep = "&"
+			}
+			u += sep + "timestamp=" + ts + "&sign=" + url.QueryEscape(hmacB64(ch.Secret, ts+"\n"+ch.Secret))
+		}
+		return postJSON(u, map[string]any{"msgtype": "text", "text": map[string]string{"content": text}})
+	case "feishu":
+		if ch.URL == "" {
+			return errors.New("缺少 Webhook 地址")
+		}
+		msg := map[string]any{"msg_type": "text", "content": map[string]string{"text": text}}
+		if ch.Secret != "" {
+			ts := strconv.FormatInt(time.Now().Unix(), 10)
+			msg["timestamp"], msg["sign"] = ts, hmacB64(ts+"\n"+ch.Secret, "")
+		}
+		return postJSON(ch.URL, msg)
+	case "smtp":
+		return sendMail(ch, title, body)
+	}
+	return errors.New("未知渠道类型 " + ch.Type)
+}
+
+func sendMail(ch *Channel, subject, body string) error {
+	if ch.Host == "" || ch.To == "" {
+		return errors.New("缺少 SMTP 服务器或收件人")
+	}
+	port := ch.Port
+	if port == 0 {
+		port = map[string]int{"ssl": 465, "none": 25}[ch.TLS]
+		if port == 0 {
+			port = 587
+		}
+	}
+	from := firstNonEmpty(ch.From, ch.User)
+	var to []string
+	for _, t := range strings.FieldsFunc(ch.To, func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {
+		to = append(to, t)
+	}
+	addr := net.JoinHostPort(ch.Host, strconv.Itoa(port))
+	enc := func(s string) string { return "=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?=" }
+	msg := "From: " + from + "\r\nTo: " + strings.Join(to, ", ") + "\r\nSubject: " + enc(subject) +
+		"\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nDate: " +
+		time.Now().Format(time.RFC1123Z) + "\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(body)) + "\r\n"
+	var conn net.Conn
+	var err error
+	d := &net.Dialer{Timeout: 15 * time.Second}
+	if ch.TLS == "ssl" {
+		conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: ch.Host})
+	} else {
+		conn, err = d.Dial("tcp", addr)
+	}
+	if err != nil {
+		return err
+	}
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	c, err := smtp.NewClient(conn, ch.Host)
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	defer c.Close()
+	if ch.TLS != "ssl" && ch.TLS != "none" {
+		if ok, _ := c.Extension("STARTTLS"); ok {
+			if err := c.StartTLS(&tls.Config{ServerName: ch.Host}); err != nil {
+				return err
+			}
+		} else if ch.TLS == "starttls" {
+			return errors.New("服务器不支持 STARTTLS")
+		}
+	}
+	if ch.User != "" {
+		if err := c.Auth(smtp.PlainAuth("", ch.User, ch.Pass, ch.Host)); err != nil {
+			return err
+		}
+	}
+	if err := c.Mail(from); err != nil {
+		return err
+	}
+	for _, t := range to {
+		if err := c.Rcpt(t); err != nil {
+			return err
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write([]byte(msg)); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.Quit()
+}
+
+// cleanChannels validates channels coming from the admin UI.
+func cleanChannels(in []*Channel) []*Channel {
+	out := []*Channel{}
+	seen := map[string]bool{}
+	for _, c := range in {
+		if c == nil || !channelTypes[c.Type] {
+			continue
+		}
+		if c.ID == "" || seen[c.ID] {
+			c.ID = NewID()
+		}
+		seen[c.ID] = true
+		c.Name = clip(strings.TrimSpace(c.Name), 50)
+		if c.Name == "" {
+			c.Name = c.Type
+		}
+		if c.Port < 0 || c.Port > 65535 {
+			c.Port = 0
+		}
+		out = append(out, c)
+	}
+	return out
+}

@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/wdjiangdev/liteprobe/internal/history"
 	"github.com/wdjiangdev/liteprobe/internal/proto"
 )
@@ -24,15 +22,12 @@ func (s *Server) routes() http.Handler {
 	m.HandleFunc("GET /download/{file}", s.handleDownload)
 	m.HandleFunc("GET /flags/{file}", s.handleFlag)
 
-	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.publicState(s.isAdmin(r))) })
-	m.HandleFunc("GET /api/history", s.handleNodeHistory)
-	m.HandleFunc("GET /api/svc_history", s.handleSvcHistory)
-	m.HandleFunc("GET /api/ping_history", s.handlePingHistory)
+	m.HandleFunc("GET /api/state", s.viewGuard(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.publicState(s.isAdmin(r))) }))
+	m.HandleFunc("GET /api/history", s.viewGuard(s.handleNodeHistory))
+	m.HandleFunc("GET /api/svc_history", s.viewGuard(s.handleSvcHistory))
+	m.HandleFunc("GET /api/ping_history", s.viewGuard(s.handlePingHistory))
 	m.HandleFunc("POST /api/login", s.handleLogin)
-	m.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1})
-		writeJSON(w, ok())
-	})
+	m.HandleFunc("POST /api/logout", s.handleLogout)
 
 	// public JSON API v1 (optionally token protected)
 	m.HandleFunc("GET /api/v1/nodes", s.v1(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.publicState(false).Nodes) }))
@@ -76,14 +71,27 @@ func (s *Server) routes() http.Handler {
 	a("GET /api/admin/backups/{name}", s.handleLocalBackupGet)
 	a("POST /api/admin/komari/preview", s.handleKomariPreview)
 	a("POST /api/admin/komari/import", s.handleKomariImport)
+	a("GET /api/admin/sessions", s.handleSessions)
+	a("POST /api/admin/sessions/revoke", s.handleSessionRevoke)
+	a("POST /api/admin/totp/setup", s.handleTOTPSetup)
+	a("GET /api/admin/totp/qr.png", s.handleTOTPQR)
+	a("POST /api/admin/totp/enable", s.handleTOTPEnable)
+	a("POST /api/admin/totp/disable", s.handleTOTPDisable)
+	a("GET /api/admin/audit", s.handleAudit)
+	a("POST /api/admin/share", s.handleShareCreate)
+	a("POST /api/admin/share/delete", s.handleShareDelete)
+	a("GET /api/admin/dashboard", s.handleDashboard)
+	a("GET /api/admin/data/stats", s.handleDataStats)
+	a("POST /api/admin/data/cleanup", s.handleDataCleanup)
+	a("POST /api/admin/nodes/batch", s.handleNodeBatch)
 
 	sub, _ := fs.Sub(s.opt.Web, "web")
 	files := http.FileServer(http.FS(sub))
 	ver := s.opt.Version
-	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "index.html", ver) })
-	m.HandleFunc("GET /index.html", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "index.html", ver) })
+	m.HandleFunc("GET /{$}", s.servePublic(sub, "index.html"))
+	m.HandleFunc("GET /index.html", s.servePublic(sub, "index.html"))
 	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "admin.html", ver) })
-	m.HandleFunc("GET /node", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "node.html", ver) })
+	m.HandleFunc("GET /node", s.servePublic(sub, "node.html"))
 	m.Handle("GET /", staticCache(files))
 	return secHeaders(m)
 }
@@ -92,14 +100,17 @@ var assetRef = regexp.MustCompile(`((?:src|href)="/[A-Za-z0-9_\-]+\.(?:css|js))"
 
 // serveFile serves an HTML page with versioned asset URLs (/app.css?v=X), so a
 // new release never pairs fresh HTML with stale CSS/JS from a browser or CDN cache.
+func versionAssets(b []byte, ver string) []byte {
+	return assetRef.ReplaceAll(b, []byte(`$1?v=`+url.QueryEscape(ver)+`"`))
+}
+
 func serveFile(w http.ResponseWriter, r *http.Request, f fs.FS, name, ver string) {
 	b, err := fs.ReadFile(f, name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	v := url.QueryEscape(ver)
-	b = assetRef.ReplaceAll(b, []byte(`$1?v=`+v+`"`))
+	b = versionAssets(b, ver)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Write(b)
@@ -156,16 +167,20 @@ func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 			httpErr(w, 403, "bad request")
 			return
 		}
-		h(w, r)
+		s.auditWrite(h)(w, r)
 	}
 }
 
 func (s *Server) v1(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.store.mu.RLock()
-		tok := s.store.D.Settings.APIToken
+		tok, private := s.store.D.Settings.APIToken, s.store.D.Settings.Private
 		s.store.mu.RUnlock()
 		w.Header().Set("Access-Control-Allow-Origin", "*")
+		if private && tok == "" && !s.isAdmin(r) {
+			httpErr(w, 401, "私有站点：设置公开 API Token 后才能访问 /api/v1")
+			return
+		}
 		if tok != "" {
 			got := r.URL.Query().Get("token")
 			if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
@@ -425,7 +440,7 @@ func (s *Server) seriesResp(prefix string, keys []string, rng string) HistoryRes
 	to := time.Now().Unix()
 	from := to - rangeSec(rng)
 	step := int64(history.FineStep)
-	if to-from > history.FineStep*history.FineSlots {
+	if to-from > history.FineSpan() {
 		step = history.CoarseStep
 	}
 	from = from / step * step
@@ -515,51 +530,6 @@ func (s *Server) handlePingHistory(w http.ResponseWriter, r *http.Request) {
 
 // ---------- auth handlers ----------
 
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if !s.loginAllowed(ip, false) {
-		httpErr(w, 429, "尝试次数过多，请 10 分钟后再试")
-		return
-	}
-	var req struct{ Password string }
-	decode(r, &req)
-	s.store.mu.RLock()
-	hash := s.store.D.Settings.AdminHash
-	s.store.mu.RUnlock()
-	if hash == "" || bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
-		s.loginAllowed(ip, true)
-		time.Sleep(500 * time.Millisecond)
-		httpErr(w, 401, "密码错误")
-		return
-	}
-	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.newSession(), Path: "/", HttpOnly: true,
-		Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: 7 * 86400})
-	writeJSON(w, ok())
-}
-
-func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Old, New string }
-	decode(r, &req)
-	s.store.mu.RLock()
-	hash := s.store.D.Settings.AdminHash
-	s.store.mu.RUnlock()
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Old)) != nil {
-		httpErr(w, 400, "原密码错误")
-		return
-	}
-	if len(req.New) < 8 {
-		httpErr(w, 400, "新密码至少 8 位")
-		return
-	}
-	h, _ := HashPassword(req.New)
-	s.store.mu.Lock()
-	s.store.D.Settings.AdminHash = h
-	s.store.mu.Unlock()
-	s.store.Save()
-	writeJSON(w, ok())
-}
-
 // ---------- admin data ----------
 
 func baseURL(r *http.Request, configured string) string {
@@ -584,6 +554,11 @@ func (s *Server) handleAdminData(w http.ResponseWriter, r *http.Request) {
 	if st, ok := out["settings"].(map[string]any); ok {
 		delete(st, "admin_hash")
 		delete(st, "session_secret")
+		delete(st, "totp_secret")
+		delete(st, "totp_backup")
+		delete(st, "totp_last_use")
+		st["totp_enabled"] = d.Settings.TOTPSecret != ""
+		st["totp_backup_left"] = len(d.Settings.TOTPBackup)
 		st["geo_lookup"] = !d.Settings.NoGeo
 	}
 	online := map[string]bool{}
@@ -592,6 +567,7 @@ func (s *Server) handleAdminData(w http.ResponseWriter, r *http.Request) {
 		online[id] = rt.conn != nil
 	}
 	s.mu.Unlock()
+	delete(out, "sessions")
 	out["online"] = online
 	out["base_url"] = base
 	out["version"] = s.opt.Version
@@ -633,6 +609,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.mu.Lock()
 	st := &s.store.D.Settings
+	retention := false
 	for k, v := range req {
 		switch k {
 		case "site_title":
@@ -655,12 +632,43 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			json.Unmarshal(v, &on)
 			st.NoGeo = !on
 		case "alert":
-			json.Unmarshal(v, &st.Alert)
+			var a AlertSettings
+			if json.Unmarshal(v, &a) == nil {
+				a.Channels = cleanChannels(a.Channels)
+				MigrateAlert(&a)
+				st.Alert = a
+			}
 		case "reg_token":
 			var t string
 			if json.Unmarshal(v, &t) == nil && t == "reset" {
 				st.RegToken = RandHex(16)
 			}
+		case "site_desc":
+			json.Unmarshal(v, &st.SiteDesc)
+			st.SiteDesc = clip(st.SiteDesc, 300)
+		case "favicon":
+			json.Unmarshal(v, &st.Favicon)
+			st.Favicon = clip(strings.TrimSpace(st.Favicon), 100000)
+		case "header_html":
+			json.Unmarshal(v, &st.HeaderHTML)
+			st.HeaderHTML = clip(st.HeaderHTML, 20000)
+		case "footer_html":
+			json.Unmarshal(v, &st.FooterHTML)
+			st.FooterHTML = clip(st.FooterHTML, 20000)
+		case "private":
+			json.Unmarshal(v, &st.Private)
+		case "hist_fine_days":
+			json.Unmarshal(v, &st.HistFineDays)
+			if st.HistFineDays < 1 || st.HistFineDays > 3 {
+				st.HistFineDays = 1
+			}
+			retention = true
+		case "hist_coarse_days":
+			json.Unmarshal(v, &st.HistCoarseDays)
+			if st.HistCoarseDays < 7 || st.HistCoarseDays > 180 {
+				st.HistCoarseDays = 30
+			}
+			retention = true
 		case "auto_backup":
 			json.Unmarshal(v, &st.AutoBackup)
 		case "auto_backup_no_hist":
@@ -679,7 +687,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	fine, coarse := st.HistFineDays, st.HistCoarseDays
 	s.store.mu.Unlock()
+	if retention {
+		history.SetRetention(fine, coarse)
+		s.hist.Resize()
+	}
 	s.setLoc()
 	s.store.Save()
 	s.pushConfigAll()
@@ -715,6 +728,10 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 	}
 	n.ResetDay, n.QuotaGB, n.Expire, n.Price, n.Currency, n.Cycle, n.Labels = req.ResetDay, req.QuotaGB, req.Expire, req.Price, req.Currency, NormCycle(req.Cycle), req.Labels
 	n.Tags, n.PublicRemark, n.Remark = clip(req.Tags, 300), clip(req.PublicRemark, 300), clip(req.Remark, 2000)
+	n.AutoRenew = req.AutoRenew
+	if req.OfflineGrace >= 0 && req.OfflineGrace <= 86400 {
+		n.OfflineGrace = req.OfflineGrace
+	}
 	if req.ClaimIPs != nil {
 		n.ClaimIPs = normIPs(req.ClaimIPs)
 	}
@@ -933,12 +950,33 @@ func (s *Server) handlePingDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, ok())
 }
 
+// handleAlertTest sends a test message to one channel ({"channel":"id"}), or to
+// all enabled channels. The channel may be passed unsaved ({"ch":{...}}).
 func (s *Server) handleAlertTest(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Channel string
+		Ch      *Channel
+	}
+	decode(r, &req)
 	s.store.mu.RLock()
 	as := s.store.D.Settings.Alert
-	title := s.store.D.Settings.SiteTitle
 	s.store.mu.RUnlock()
-	e := Event{Key: "test", Kind: "test", State: "firing", Title: "🔔 测试通知", Message: title + " 告警通道测试成功", Time: time.Now().Unix()}
+	e := Event{Key: "test", Kind: "test", State: "firing", Title: "🔔 测试通知", Message: "LiteProbe 通知渠道测试成功", Time: time.Now().Unix()}
+	if req.Ch != nil {
+		c := *req.Ch
+		c.Enabled, c.ID = true, "test"
+		as.Channels = []*Channel{&c}
+	} else if req.Channel != "" {
+		e.Channels = []string{req.Channel}
+		for _, c := range as.Channels {
+			if c.ID == req.Channel {
+				cc := *c
+				cc.Enabled = true
+				as.Channels = []*Channel{&cc}
+				break
+			}
+		}
+	}
 	if err := s.notify(as, e); err != nil {
 		httpErr(w, 400, err.Error())
 		return

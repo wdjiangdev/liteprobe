@@ -36,7 +36,7 @@ func usage() {
 用法:
   liteprobe server [--listen 127.0.0.1:8090] [--data ./data] [--dist DIR] [--password PASS]
   liteprobe agent  --server https://probe.example.com --token TOKEN [--name 名称] [--config FILE] [--proc /host/proc]
-  liteprobe passwd --data ./data --password NEWPASS
+  liteprobe passwd --data ./data --password NEWPASS [--reset-2fa]
   liteprobe backup --data ./data -o FILE [--no-history]
   liteprobe restore --data ./data FILE        （先停止服务）
   liteprobe version
@@ -96,24 +96,40 @@ func main() {
 	case "passwd":
 		fs := flag.NewFlagSet("passwd", flag.ExitOnError)
 		data := fs.String("data", env("LP_DATA", "./data"), "data directory")
-		pass := fs.String("password", "", "new admin password")
+		pass := fs.String("password", "", "new admin password (signs out every session)")
+		reset2fa := fs.Bool("reset-2fa", false, "turn off two-factor authentication (TOTP) and delete its backup codes")
 		fs.Parse(os.Args[2:])
-		if len(*pass) < 8 {
+		if *pass == "" && !*reset2fa {
+			log.Fatal("用法: liteprobe passwd --data DIR --password 新密码 [--reset-2fa]")
+		}
+		if *pass != "" && len(*pass) < 8 {
 			log.Fatal("密码至少 8 位")
 		}
 		st, err := server.LoadStore(filepath.Join(*data, "data.json"))
 		if err != nil {
 			log.Fatal(err)
 		}
-		h, _ := server.HashPassword(*pass)
-		st.D.Settings.AdminHash = h
+		if *pass != "" {
+			h, _ := server.HashPassword(*pass)
+			st.D.Settings.AdminHash = h
+			st.D.Sessions = nil // sign out everywhere
+		}
+		if *reset2fa {
+			st.D.Settings.TOTPSecret, st.D.Settings.TOTPBackup, st.D.Settings.TOTPLastUse = "", nil, 0
+		}
 		if err := os.MkdirAll(*data, 0700); err != nil {
 			log.Fatal(err)
 		}
 		if err := st.Save(); err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println("管理员密码已更新（请确保执行前已停止服务：systemctl stop liteprobe，然后再启动）")
+		if *pass != "" {
+			fmt.Println("管理员密码已更新，所有登录会话已失效")
+		}
+		if *reset2fa {
+			fmt.Println("两步验证已关闭")
+		}
+		fmt.Println("（请确保执行前已停止服务：systemctl stop liteprobe，然后再启动）")
 	case "backup":
 		fs := flag.NewFlagSet("backup", flag.ExitOnError)
 		data := fs.String("data", env("LP_DATA", "./data"), "data directory")

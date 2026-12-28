@@ -1,9 +1,14 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/wdjiangdev/liteprobe/internal/fsutil"
 )
 
 // Alert rule engine. Every condition is identified by a key such as
@@ -19,13 +24,16 @@ type ruleState struct {
 
 type Event struct {
 	Key      string `json:"key"`
-	Kind     string `json:"kind"`  // offline | cpu | mem | disk | net | traffic | renew | service | ssl | test
+	Kind     string `json:"kind"`  // offline | cpu | mem | disk | loss | latency | traffic | renew | service | ssl | test
 	State    string `json:"state"` // firing | resolved | repeat
 	NodeID   string `json:"node_id,omitempty"`
 	NodeName string `json:"node_name,omitempty"`
 	Title    string `json:"title"`
 	Message  string `json:"message"`
 	Time     int64  `json:"time"`
+	// Channels the event goes to (channel ids); empty = every enabled channel.
+	Channels []string `json:"-"`
+	NoNotify bool     `json:"-"` // recorded only (e.g. recovery messages switched off)
 }
 
 type Alerter struct {
@@ -85,6 +93,80 @@ func (a *Alerter) Forget(prefix string) {
 	}
 }
 
+// Prune silently drops the state of conditions that are no longer evaluated
+// (rule switched off, service removed) unless keep says to hold on to them —
+// e.g. the resource alerts of a node that is offline right now, so a recovery
+// is still sent once it comes back.
+func (a *Alerter) Prune(seen map[string]bool, keep func(key string) bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k := range a.states {
+		if !seen[k] && (keep == nil || !keep(k)) {
+			delete(a.states, k)
+		}
+	}
+}
+
+// Firing lists the keys that are currently firing.
+func (a *Alerter) Firing() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []string
+	for k, st := range a.states {
+		if st.firing {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+type savedState struct {
+	Since    int64 `json:"since"`
+	LastSent int64 `json:"last_sent"`
+}
+
+// SaveFiring persists the firing conditions, so a restart neither re-sends
+// alerts that are still active nor forgets to send their recovery.
+func (a *Alerter) SaveFiring(path string) error {
+	a.mu.Lock()
+	m := map[string]savedState{}
+	for k, st := range a.states {
+		if st.firing {
+			m[k] = savedState{st.since.Unix(), st.lastSent.Unix()}
+		}
+	}
+	a.mu.Unlock()
+	b, _ := json.Marshal(m)
+	return fsutil.WriteAtomic(path, b, 0600)
+}
+
+// LoadFiring restores conditions saved by SaveFiring.
+func (a *Alerter) LoadFiring(path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var m map[string]savedState
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k, v := range m {
+		a.states[k] = &ruleState{since: time.Unix(v.Since, 0), firing: true, lastSent: time.Unix(v.LastSent, 0)}
+	}
+	return nil
+}
+
+// nodeOfKey returns the node id of a "n:<id>:..." key.
+func nodeOfKey(k string) string {
+	if !strings.HasPrefix(k, "n:") {
+		return ""
+	}
+	id, _, _ := strings.Cut(k[2:], ":")
+	return id
+}
+
 func (a *Alerter) record(e Event) {
 	a.mu.Lock()
 	a.recent = append(a.recent, e)
@@ -109,6 +191,8 @@ type Check struct {
 	Dur                         time.Duration
 	Cooldown                    time.Duration // overrides the global cooldown when > 0
 	FireMsg, OkMsg              string
+	Channels                    []string
+	NoRecover                   bool
 }
 
 // Evaluate runs all checks and returns events to deliver.
@@ -123,7 +207,10 @@ func (a *Alerter) Evaluate(checks []Check, globalCooldown time.Duration, now tim
 		if res == "" {
 			continue
 		}
-		e := Event{Key: c.Key, Kind: c.Kind, State: res, NodeID: c.NodeID, NodeName: c.NodeName, Time: now.Unix()}
+		e := Event{Key: c.Key, Kind: c.Kind, State: res, NodeID: c.NodeID, NodeName: c.NodeName, Time: now.Unix(), Channels: c.Channels}
+		if res == "resolved" && c.NoRecover {
+			e.NoNotify = true
+		}
 		switch res {
 		case "firing":
 			e.Title, e.Message = "🔴 告警", c.FireMsg
@@ -138,6 +225,47 @@ func (a *Alerter) Evaluate(checks []Check, globalCooldown time.Duration, now tim
 	return out
 }
 
+// Cycle is one evaluation round: run the checks, drop state of conditions no
+// longer evaluated (except for nodes that are offline right now, whose
+// resource/line alerts must still resolve when they return) and fold a
+// returning node's recoveries into one message.
+func (a *Alerter) Cycle(checks []Check, cooldown time.Duration, now time.Time, offline map[string]bool) []Event {
+	evs := a.Evaluate(checks, cooldown, now)
+	seen := make(map[string]bool, len(checks))
+	for _, c := range checks {
+		seen[c.Key] = true
+	}
+	a.Prune(seen, func(k string) bool { return offline[nodeOfKey(k)] })
+	return MergeRecoveries(evs)
+}
+
+// MergeRecoveries folds the recoveries a node sends when it comes back online
+// (its resource/line alerts that were firing before it went offline) into the
+// single "恢复上线" message, so a returning node produces one notification.
+// Events for other channels are left alone.
+func MergeRecoveries(evs []Event) []Event {
+	back := map[string]int{} // node id → index of its offline recovery
+	for i, e := range evs {
+		if e.Kind == "offline" && e.State == "resolved" && !e.NoNotify {
+			back[e.NodeID] = i
+		}
+	}
+	if len(back) == 0 {
+		return evs
+	}
+	out := make([]Event, len(evs))
+	copy(out, evs)
+	for i, e := range out {
+		j, ok := back[e.NodeID]
+		if !ok || i == j || e.State != "resolved" || e.NoNotify || strings.Join(e.Channels, ",") != strings.Join(out[j].Channels, ",") {
+			continue
+		}
+		out[j].Message += "；" + strings.TrimPrefix(e.Message, "["+e.NodeName+"] ")
+		out[i].NoNotify = true
+	}
+	return out
+}
+
 // RuleInput is a snapshot of one node used to build checks (kept free of
 // server internals so the rules are unit-testable).
 type RuleInput struct {
@@ -146,6 +274,7 @@ type RuleInput struct {
 	Online                    bool
 	EverSeen                  bool
 	OfflineFor                time.Duration
+	OfflineGrace              int     // per-node override in seconds, 0 = rule threshold
 	CPU, Mem, Disk            float64 // percent
 	Nets                      []NetRule
 	TrafficUsed, TrafficQuota uint64
@@ -157,54 +286,166 @@ type NetRule struct {
 	Avg, Loss float64
 }
 
-// NodeChecks builds alert checks for one node from the settings.
+// AlertRule is one per-event notification rule. Threshold means, by kind:
+// offline = seconds offline, cpu/mem/disk/loss/traffic = percent, latency = ms,
+// renew/ssl = days before expiry, service = consecutive failures.
+// Minutes is how long the condition must hold (cpu/mem/disk/loss/latency).
+type AlertRule struct {
+	Enabled   bool     `json:"enabled"`
+	Threshold float64  `json:"threshold"`
+	Minutes   int      `json:"minutes"`
+	Channels  []string `json:"channels"` // channel ids; empty = all enabled channels
+	NoRecover bool     `json:"no_recover"`
+}
+
+// RuleKinds lists every rule kind in display order.
+var RuleKinds = []string{"offline", "cpu", "mem", "disk", "loss", "latency", "traffic", "renew", "service", "ssl"}
+
+// DefaultRules mirrors the pre-0.2.1 defaults.
+func DefaultRules() map[string]*AlertRule {
+	return map[string]*AlertRule{
+		"offline": {Enabled: true, Threshold: 60}, "cpu": {Enabled: true, Threshold: 90, Minutes: 5},
+		"mem": {Enabled: true, Threshold: 90, Minutes: 5}, "disk": {Enabled: true, Threshold: 90, Minutes: 5},
+		"loss": {Enabled: true, Threshold: 30, Minutes: 5}, "latency": {Enabled: true, Threshold: 300, Minutes: 5},
+		"traffic": {Enabled: true, Threshold: 90}, "renew": {Enabled: true, Threshold: 7},
+		"service": {Enabled: true, Threshold: 2}, "ssl": {Enabled: true, Threshold: 14},
+	}
+}
+
+// MigrateAlert fills Rules/Channels from the legacy flat settings once.
+func MigrateAlert(a *AlertSettings) {
+	if a.Rules == nil {
+		r := DefaultRules()
+		if a.OfflineSec > 0 {
+			set := func(k string, v float64, min int) {
+				r[k].Enabled, r[k].Threshold = v > 0, v
+				if v <= 0 {
+					r[k].Threshold = DefaultRules()[k].Threshold
+				}
+				if min > 0 {
+					r[k].Minutes = min
+				}
+			}
+			r["offline"].Threshold = float64(a.OfflineSec)
+			set("cpu", a.CPU, a.ResMinutes)
+			set("mem", a.Mem, a.ResMinutes)
+			set("disk", a.Disk, a.ResMinutes)
+			set("loss", a.Loss, a.NetMinutes)
+			set("latency", a.Latency, a.NetMinutes)
+			set("traffic", a.TrafficPct, 0)
+			set("renew", float64(a.RenewDays), 0)
+			set("ssl", float64(a.SSLDays), 0)
+		}
+		a.Rules = r
+	}
+	for _, k := range RuleKinds {
+		if a.Rules[k] == nil {
+			a.Rules[k] = DefaultRules()[k]
+		}
+	}
+	if a.Channels == nil {
+		a.Channels = []*Channel{}
+		if a.TelegramToken != "" && a.TelegramChat != "" {
+			a.Channels = append(a.Channels, &Channel{ID: "tg", Name: "Telegram", Type: "telegram", Enabled: true, Token: a.TelegramToken, Chat: a.TelegramChat})
+		}
+		if a.WebhookURL != "" {
+			a.Channels = append(a.Channels, &Channel{ID: "wh", Name: "Webhook", Type: "webhook", Enabled: true, URL: a.WebhookURL})
+		}
+	}
+	syncLegacy(a)
+	if a.TitleTpl == "" {
+		a.TitleTpl = DefaultTitleTpl
+	}
+	if a.BodyTpl == "" {
+		a.BodyTpl = DefaultBodyTpl
+	}
+}
+
+// syncLegacy mirrors the rules into the pre-0.2.1 flat fields, so data.json
+// stays readable by an older binary after a downgrade.
+func syncLegacy(a *AlertSettings) {
+	val := func(k string) float64 {
+		if r := a.Rules[k]; r != nil && r.Enabled {
+			return r.Threshold
+		}
+		return 0
+	}
+	a.OfflineSec = int(a.Rules["offline"].Threshold)
+	if a.OfflineSec <= 0 {
+		a.OfflineSec = 60
+	}
+	a.CPU, a.Mem, a.Disk, a.Loss, a.Latency, a.TrafficPct = val("cpu"), val("mem"), val("disk"), val("loss"), val("latency"), val("traffic")
+	a.ResMinutes, a.NetMinutes = a.Rules["cpu"].Minutes, a.Rules["loss"].Minutes
+	a.RenewDays, a.SSLDays = int(val("renew")), int(val("ssl"))
+	a.TelegramToken, a.TelegramChat, a.WebhookURL = "", "", ""
+	for _, c := range a.Channels {
+		if !c.Enabled {
+			continue
+		}
+		if c.Type == "telegram" && a.TelegramToken == "" {
+			a.TelegramToken, a.TelegramChat = c.Token, c.Chat
+		}
+		if c.Type == "webhook" && a.WebhookURL == "" {
+			a.WebhookURL = c.URL
+		}
+	}
+}
+
+// NodeChecks builds alert checks for one node from the rules.
 func NodeChecks(s AlertSettings, n RuleInput) []Check {
 	if n.Muted {
+		return nil
+	}
+	rule := func(k string) *AlertRule {
+		if r := s.Rules[k]; r != nil && r.Enabled {
+			return r
+		}
 		return nil
 	}
 	p := "n:" + n.ID + ":"
 	name := n.Name
 	var cs []Check
-	add := func(kind string, cond bool, dur time.Duration, fire, ok string) {
-		cs = append(cs, Check{Key: p + kind, Kind: kindOf(kind), NodeID: n.ID, NodeName: name, Cond: cond, Dur: dur,
-			FireMsg: fmt.Sprintf("[%s] %s", name, fire), OkMsg: fmt.Sprintf("[%s] %s", name, ok)})
+	add := func(key, kind string, r *AlertRule, cond bool, dur time.Duration, fire, ok string) {
+		cs = append(cs, Check{Key: p + key, Kind: kind, NodeID: n.ID, NodeName: name, Cond: cond, Dur: dur,
+			FireMsg: fmt.Sprintf("[%s] %s", name, fire), OkMsg: fmt.Sprintf("[%s] %s", name, ok), Channels: r.Channels, NoRecover: r.NoRecover})
 	}
-	off := time.Duration(s.OfflineSec) * time.Second
-	add("offline", n.EverSeen && !n.Online && n.OfflineFor >= off, 0, "节点离线", "节点恢复上线")
+	if r := rule("offline"); r != nil {
+		grace := time.Duration(r.Threshold) * time.Second
+		if n.OfflineGrace > 0 {
+			grace = time.Duration(n.OfflineGrace) * time.Second
+		}
+		add("offline", "offline", r, n.EverSeen && !n.Online && n.OfflineFor >= grace, 0, "节点离线", "节点恢复上线")
+	}
+	mins := func(r *AlertRule) time.Duration { return time.Duration(r.Minutes) * time.Minute }
 	if n.Online {
-		rd := time.Duration(s.ResMinutes) * time.Minute
-		if s.CPU > 0 {
-			add("cpu", n.CPU >= s.CPU, rd, fmt.Sprintf("CPU 使用率 %.0f%% ≥ %.0f%% 持续 %d 分钟", n.CPU, s.CPU, s.ResMinutes), "CPU 使用率恢复正常")
+		res := []struct {
+			k, label string
+			v        float64
+		}{{"cpu", "CPU", n.CPU}, {"mem", "内存", n.Mem}, {"disk", "硬盘", n.Disk}}
+		for _, x := range res {
+			if r := rule(x.k); r != nil && r.Threshold > 0 {
+				add(x.k, x.k, r, x.v >= r.Threshold, mins(r), fmt.Sprintf("%s 使用率 %.0f%% ≥ %.0f%%（持续 %d 分钟）", x.label, x.v, r.Threshold, r.Minutes), x.label+" 使用率恢复正常")
+			}
 		}
-		if s.Mem > 0 {
-			add("mem", n.Mem >= s.Mem, rd, fmt.Sprintf("内存使用率 %.0f%% ≥ %.0f%% 持续 %d 分钟", n.Mem, s.Mem, s.ResMinutes), "内存使用率恢复正常")
-		}
-		if s.Disk > 0 {
-			add("disk", n.Disk >= s.Disk, rd, fmt.Sprintf("硬盘使用率 %.0f%% ≥ %.0f%%", n.Disk, s.Disk), "硬盘使用率恢复正常")
-		}
-		nd := time.Duration(s.NetMinutes) * time.Minute
 		for _, nt := range n.Nets {
-			bad := (s.Loss > 0 && nt.Loss >= s.Loss) || (s.Latency > 0 && nt.Avg >= s.Latency)
-			add("net:"+nt.Key, bad, nd, fmt.Sprintf("%s 线路异常：延迟 %.0fms 丢包 %.0f%%", nt.Name, nt.Avg, nt.Loss), nt.Name+" 线路恢复正常")
+			if r := rule("loss"); r != nil && r.Threshold > 0 {
+				add("loss:"+nt.Key, "loss", r, nt.Loss >= r.Threshold, mins(r), fmt.Sprintf("%s 丢包 %.0f%% ≥ %.0f%%", nt.Name, nt.Loss, r.Threshold), nt.Name+" 丢包恢复正常")
+			}
+			if r := rule("latency"); r != nil && r.Threshold > 0 {
+				add("lat:"+nt.Key, "latency", r, nt.Avg >= r.Threshold, mins(r), fmt.Sprintf("%s 延迟 %.0fms ≥ %.0fms", nt.Name, nt.Avg, r.Threshold), nt.Name+" 延迟恢复正常")
+			}
 		}
 	}
-	if n.TrafficQuota > 0 && s.TrafficPct > 0 {
+	if r := rule("traffic"); r != nil && n.TrafficQuota > 0 && r.Threshold > 0 {
 		pct := float64(n.TrafficUsed) * 100 / float64(n.TrafficQuota)
-		add("traffic", pct >= s.TrafficPct, 0, fmt.Sprintf("本月流量已用 %.1f%%（%s / %s）", pct, fmtBytes(n.TrafficUsed), fmtBytes(n.TrafficQuota)), "流量已重置")
+		add("traffic", "traffic", r, pct >= r.Threshold, 0, fmt.Sprintf("本月流量已用 %.1f%%（%s / %s）", pct, fmtBytes(n.TrafficUsed), fmtBytes(n.TrafficQuota)), "流量已重置")
 	}
-	if s.RenewDays > 0 && n.DaysLeft != -9999 {
+	if r := rule("renew"); r != nil && n.DaysLeft != -9999 {
 		cs = append(cs, Check{Key: p + "renew", Kind: "renew", NodeID: n.ID, NodeName: name,
-			Cond: n.DaysLeft <= s.RenewDays, Cooldown: 24 * time.Hour,
+			Cond: float64(n.DaysLeft) <= r.Threshold, Cooldown: 24 * time.Hour, Channels: r.Channels, NoRecover: r.NoRecover,
 			FireMsg: fmt.Sprintf("[%s] 距续费到期还有 %d 天", name, n.DaysLeft), OkMsg: fmt.Sprintf("[%s] 已续费", name)})
 	}
 	return cs
-}
-
-func kindOf(k string) string {
-	if len(k) > 4 && k[:4] == "net:" {
-		return "net"
-	}
-	return k
 }
 
 func fmtBytes(b uint64) string {

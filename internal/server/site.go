@@ -1,0 +1,193 @@
+package server
+
+import (
+	"html"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// ---------- private site & share links ----------
+
+const shareCookie = "lp_share"
+
+func (s *Server) validShare(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	now := time.Now().Unix()
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	for _, sh := range s.store.D.Settings.Shares {
+		if sh.Token == tok && (sh.Expires == 0 || sh.Expires > now) {
+			return true
+		}
+	}
+	return false
+}
+
+// canView reports whether the request may see public pages/data.
+func (s *Server) canView(r *http.Request) bool {
+	s.store.mu.RLock()
+	private := s.store.D.Settings.Private
+	s.store.mu.RUnlock()
+	if !private || s.isAdmin(r) {
+		return true
+	}
+	if c, err := r.Cookie(shareCookie); err == nil && s.validShare(c.Value) {
+		return true
+	}
+	return false
+}
+
+// viewGuard protects public JSON endpoints of a private site.
+func (s *Server) viewGuard(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.canView(r) {
+			httpErr(w, 401, "私有站点，请登录或使用分享链接")
+			return
+		}
+		h(w, r)
+	}
+}
+
+// pageGuard handles ?share= links and sends visitors of a private site to the login page.
+func (s *Server) pageGuard(w http.ResponseWriter, r *http.Request) bool {
+	if tok := r.URL.Query().Get("share"); tok != "" {
+		if s.validShare(tok) {
+			maxAge := 30 * 86400
+			s.store.mu.RLock()
+			for _, sh := range s.store.D.Settings.Shares {
+				if sh.Token == tok && sh.Expires > 0 {
+					maxAge = int(sh.Expires - time.Now().Unix())
+				}
+			}
+			s.store.mu.RUnlock()
+			secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+			http.SetCookie(w, &http.Cookie{Name: shareCookie, Value: tok, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
+			q := r.URL.Query()
+			q.Del("share")
+			u := *r.URL
+			u.RawQuery = q.Encode()
+			http.Redirect(w, r, u.RequestURI(), http.StatusFound)
+			return false
+		}
+	}
+	if !s.canView(r) {
+		http.Redirect(w, r, "/admin?private=1", http.StatusFound)
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name  string
+		Hours float64
+	}
+	decode(r, &req)
+	sh := &Share{Token: RandHex(16), Name: clip(strings.TrimSpace(req.Name), 50), Created: time.Now().Unix()}
+	if req.Hours > 0 {
+		sh.Expires = time.Now().Add(time.Duration(req.Hours * float64(time.Hour))).Unix()
+	}
+	s.store.mu.Lock()
+	now := time.Now().Unix()
+	keep := []*Share{}
+	for _, x := range s.store.D.Settings.Shares {
+		if x.Expires == 0 || x.Expires > now {
+			keep = append(keep, x)
+		}
+	}
+	s.store.D.Settings.Shares = append(keep, sh)
+	base := baseURL(r, s.store.D.Settings.BaseURL)
+	s.store.mu.Unlock()
+	s.store.Save()
+	writeJSON(w, map[string]any{"ok": true, "token": sh.Token, "url": base + "/?share=" + url.QueryEscape(sh.Token)})
+}
+
+func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Token string }
+	decode(r, &req)
+	s.store.mu.Lock()
+	keep := []*Share{}
+	for _, x := range s.store.D.Settings.Shares {
+		if x.Token != req.Token {
+			keep = append(keep, x)
+		}
+	}
+	s.store.D.Settings.Shares = keep
+	s.store.mu.Unlock()
+	s.store.Save()
+	writeJSON(w, ok())
+}
+
+// ---------- page customisation ----------
+
+// customize injects description, favicon and custom header/footer HTML into a public page.
+func (s *Server) customize(b []byte) []byte {
+	s.store.mu.RLock()
+	st := s.store.D.Settings
+	s.store.mu.RUnlock()
+	page := string(b)
+	var head string
+	if st.SiteDesc != "" {
+		head += `<meta name="description" content="` + html.EscapeString(st.SiteDesc) + `">`
+	}
+	if st.Favicon != "" && (strings.HasPrefix(st.Favicon, "https://") || strings.HasPrefix(st.Favicon, "http://") || strings.HasPrefix(st.Favicon, "/") || strings.HasPrefix(st.Favicon, "data:image/")) {
+		page = strings.Replace(page, `<link rel="icon" href="/icon.svg" type="image/svg+xml">`, "", 1)
+		head += `<link rel="icon" href="` + html.EscapeString(st.Favicon) + `">`
+	}
+	if st.SiteTitle != "" {
+		page = replaceTitle(page, st.SiteTitle)
+	}
+	if head != "" {
+		page = strings.Replace(page, "</head>", head+"</head>", 1)
+	}
+	if st.HeaderHTML != "" {
+		if i := strings.Index(page, "<body"); i >= 0 {
+			if j := strings.Index(page[i:], ">"); j >= 0 {
+				p := i + j + 1
+				page = page[:p] + `<div class="lp-custom-header">` + st.HeaderHTML + `</div>` + page[p:]
+			}
+		}
+	}
+	if st.FooterHTML != "" {
+		page = strings.Replace(page, "</body>", `<div class="lp-custom-footer">`+st.FooterHTML+`</div></body>`, 1)
+	}
+	return []byte(page)
+}
+
+func replaceTitle(page, title string) string {
+	i := strings.Index(page, "<title>")
+	j := strings.Index(page, "</title>")
+	if i < 0 || j < i {
+		return page
+	}
+	old := page[i+7 : j]
+	// node page keeps its own prefix; index gets the site title
+	if strings.Contains(old, " - ") {
+		return page
+	}
+	return page[:i+7] + html.EscapeString(title) + page[j:]
+}
+
+// servePublic serves a public page with guard + customisation.
+func (s *Server) servePublic(sub fs.FS, name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.pageGuard(w, r) {
+			return
+		}
+		b, err := fs.ReadFile(sub, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		b = versionAssets(b, s.opt.Version)
+		b = s.customize(b)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Write(b)
+	}
+}

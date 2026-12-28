@@ -2,16 +2,10 @@ package server
 
 import (
 	"bytes"
-	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
-	"fmt"
 	"io"
-	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,33 +29,6 @@ func HashPassword(p string) (string, error) {
 	return string(b), err
 }
 
-func (s *Server) sign(msg string) string {
-	s.store.mu.RLock()
-	key := s.store.D.Settings.SessionSecret + s.store.D.Settings.AdminHash // password change invalidates sessions
-	s.store.mu.RUnlock()
-	m := hmac.New(sha256.New, []byte(key))
-	m.Write([]byte(msg))
-	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
-}
-
-func (s *Server) newSession() string {
-	exp := strconv.FormatInt(time.Now().Add(7*24*time.Hour).Unix(), 10)
-	return exp + "." + s.sign(exp)
-}
-
-func (s *Server) isAdmin(r *http.Request) bool {
-	c, err := r.Cookie(cookieName)
-	if err != nil {
-		return false
-	}
-	exp, sig, ok := strings.Cut(c.Value, ".")
-	if !ok || !hmac.Equal([]byte(sig), []byte(s.sign(exp))) {
-		return false
-	}
-	t, _ := strconv.ParseInt(exp, 10, 64)
-	return time.Now().Unix() < t
-}
-
 // loginAllowed implements a small per-IP brute-force limit: 5 failures / 10 min.
 func (s *Server) loginAllowed(ip string, failed bool) bool {
 	s.loginMu.Lock()
@@ -83,44 +50,6 @@ func (s *Server) loginAllowed(ip string, failed bool) bool {
 // ---------- notifications ----------
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
-
-func (s *Server) notify(as AlertSettings, e Event) error {
-	text := e.Title + "\n" + e.Message + "\n" + time.Unix(e.Time, 0).In(s.loc).Format("2006-01-02 15:04:05")
-	var errs []string
-	if as.TelegramToken != "" && as.TelegramChat != "" {
-		form := url.Values{"chat_id": {as.TelegramChat}, "text": {text}, "disable_web_page_preview": {"true"}}
-		resp, err := httpClient.PostForm("https://api.telegram.org/bot"+as.TelegramToken+"/sendMessage", form)
-		if err != nil {
-			errs = append(errs, "telegram: "+strings.ReplaceAll(err.Error(), as.TelegramToken, "***"))
-		} else {
-			if resp.StatusCode != 200 {
-				b, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-				errs = append(errs, fmt.Sprintf("telegram: %d %s", resp.StatusCode, b))
-			}
-			resp.Body.Close()
-		}
-	}
-	if as.WebhookURL != "" {
-		body, _ := json.Marshal(map[string]any{"event": e, "text": text})
-		resp, err := httpClient.Post(as.WebhookURL, "application/json", bytes.NewReader(body))
-		if err != nil {
-			errs = append(errs, "webhook: "+err.Error())
-		} else {
-			if resp.StatusCode >= 300 {
-				errs = append(errs, fmt.Sprintf("webhook: HTTP %d", resp.StatusCode))
-			}
-			resp.Body.Close()
-		}
-	}
-	if as.TelegramToken == "" && as.WebhookURL == "" {
-		errs = append(errs, "未配置任何通知渠道")
-	}
-	if len(errs) > 0 {
-		log.Printf("notify %s: %s", e.Key, strings.Join(errs, "; "))
-		return fmt.Errorf("%s", strings.Join(errs, "; "))
-	}
-	return nil
-}
 
 // ---------- agent binary distribution & self-update ----------
 

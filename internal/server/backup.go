@@ -81,10 +81,10 @@ func WriteBackup(w io.Writer, version string, data []byte, hist []byte) error {
 
 // Backup is a parsed and validated backup archive.
 type Backup struct {
-	Meta BackupMeta
-	Data []byte // raw data.json
-	D    Data   // parsed
-	Hist []byte // raw history.gob, nil when absent
+	Meta          BackupMeta
+	Data          []byte // raw data.json
+	D             Data   // parsed
+	Hist          []byte // raw history.gob, nil when absent
 	Nodes, Groups int
 }
 
@@ -317,6 +317,7 @@ func (s *Server) restoreLive(b *Backup) (string, error) {
 	// write the old data back over the restored file
 	s.store.mu.Lock()
 	secret, oldHash := s.store.D.Settings.SessionSecret, s.store.D.Settings.AdminHash
+	sessions := s.store.D.Sessions // the admin doing the restore stays signed in
 	ts, err := RestoreToDir(s.opt.DataDir, b, secret)
 	if err != nil {
 		s.store.mu.Unlock()
@@ -329,6 +330,7 @@ func (s *Server) restoreLive(b *Backup) (string, error) {
 	}
 	s.store.D = ns.D
 	s.store.D.Settings.SessionSecret = secret
+	s.store.D.Sessions = sessions
 	if s.store.D.Settings.AdminHash == "" { // never lock the admin out
 		s.store.D.Settings.AdminHash = oldHash
 	}

@@ -85,7 +85,10 @@ type Server struct {
 	traces  map[string]*traceEntry
 	svcNext map[string]time.Time
 
-	restoreMu sync.Mutex
+	started     time.Time // offline durations are counted from here at the earliest
+	alertDirty  bool      // firing set changed since the last save (guarded by mu)
+	restoreMu   sync.Mutex
+	totpPending string // secret being set up, not yet confirmed (guarded by mu)
 
 	loginMu    sync.Mutex
 	loginFails map[string][]time.Time
@@ -102,6 +105,11 @@ func New(opt Options) (*Server, error) {
 	s := &Server{opt: opt, store: st, hist: history.NewStore(), alert: NewAlerter(),
 		rt: map[string]*nodeRT{}, svcRes: map[string]map[string]*taskRes{}, pingRes: map[string]map[string]*taskRes{},
 		traces: map[string]*traceEntry{}, svcNext: map[string]time.Time{}, loginFails: map[string][]time.Time{}}
+	s.started = time.Now()
+	if err := s.alert.LoadFiring(s.alertStatePath()); err != nil && !os.IsNotExist(err) {
+		log.Printf("alert state load: %v", err)
+	}
+	history.SetRetention(st.D.Settings.HistFineDays, st.D.Settings.HistCoarseDays)
 	if err := s.hist.Load(s.histPath()); err != nil && !os.IsNotExist(err) {
 		log.Printf("history load: %v (starting empty)", err)
 	}
@@ -112,6 +120,20 @@ func New(opt Options) (*Server, error) {
 func (s *Server) Store() *Store { return s.store }
 
 func (s *Server) histPath() string { return filepath.Join(s.opt.DataDir, "history.gob") }
+
+func (s *Server) alertStatePath() string { return filepath.Join(s.opt.DataDir, "alert_state.json") }
+
+func (s *Server) saveAlertState(force bool) {
+	s.mu.Lock()
+	dirty := s.alertDirty
+	s.alertDirty = false
+	s.mu.Unlock()
+	if dirty || force {
+		if err := s.alert.SaveFiring(s.alertStatePath()); err != nil {
+			log.Printf("alert state save: %v", err)
+		}
+	}
+}
 
 func (s *Server) setLoc() {
 	s.store.mu.RLock()
@@ -154,6 +176,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	s.store.Save()
 	s.hist.Save(s.histPath())
+	s.saveAlertState(true)
 	if err == http.ErrServerClosed {
 		return nil
 	}
@@ -182,8 +205,13 @@ func (s *Server) loop(ctx context.Context) {
 			}
 			if n%60 == 45 {
 				s.maybeAutoBackup(now)
+				s.autoRenew(now)
+			}
+			if n%3600 == 120 {
+				s.pruneAudit(now)
 			}
 			if n%60 == 0 {
+				s.saveAlertState(false)
 				if err := s.store.Save(); err != nil {
 					log.Printf("save: %v", err)
 				}
@@ -223,11 +251,12 @@ func (s *Server) evalAlerts(now time.Time) {
 	s.store.mu.RLock()
 	as := s.store.D.Settings.Alert
 	var inputs []RuleInput
+	offline := map[string]bool{}
 	for _, n := range s.store.D.Nodes {
 		if n.Pending {
 			continue
 		}
-		in := RuleInput{ID: n.ID, Name: n.Name, Muted: n.Mute, EverSeen: n.Info.LastSeen > 0,
+		in := RuleInput{ID: n.ID, Name: n.Name, Muted: n.Mute, EverSeen: n.Info.LastSeen > 0, OfflineGrace: n.OfflineGrace,
 			DaysLeft: s.daysLeft(n.Expire, now), TrafficUsed: n.Traffic.Used(n.Mode), TrafficQuota: uint64(n.QuotaGB * (1 << 30))}
 		s.mu.Lock()
 		r := s.rt[n.ID]
@@ -253,9 +282,19 @@ func (s *Server) evalAlerts(now time.Time) {
 				in.Nets = append(in.Nets, NetRule{Key: ns.Key, Name: names[ns.Key], Avg: avg, Loss: ns.Loss})
 			}
 		} else if n.Info.LastSeen > 0 {
-			in.OfflineFor = now.Sub(time.Unix(n.Info.LastSeen, 0))
+			// count from server start at the earliest: after a restart or upgrade
+			// agents need a few seconds to reconnect and must not all fire "offline"
+			since := time.Unix(n.Info.LastSeen, 0)
+			if since.Before(s.started) {
+				since = s.started
+			}
+			in.OfflineFor = now.Sub(since)
+			offline[n.ID] = true
 		}
 		s.mu.Unlock()
+		if !in.Online {
+			offline[n.ID] = true
+		}
 		inputs = append(inputs, in)
 	}
 	var checks []Check
@@ -267,7 +306,16 @@ func (s *Server) evalAlerts(now time.Time) {
 	if !as.Enabled {
 		return
 	}
-	for _, e := range s.alert.Evaluate(checks, time.Duration(as.CooldownMin)*time.Minute, now) {
+	evs := s.alert.Cycle(checks, time.Duration(as.CooldownMin)*time.Minute, now, offline)
+	if len(evs) > 0 {
+		s.mu.Lock()
+		s.alertDirty = true
+		s.mu.Unlock()
+	}
+	for _, e := range evs {
+		if e.NoNotify {
+			continue
+		}
 		go s.notify(as, e)
 	}
 }
@@ -277,6 +325,7 @@ func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
 	var cs []Check
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	sslR, svcR := as.Rules["ssl"], as.Rules["service"]
 	for _, sv := range s.store.D.Services {
 		res := s.svcRes[sv.ID]
 		var cert int64
@@ -285,10 +334,18 @@ func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
 				cert = r.CertExpiry
 			}
 		}
-		if as.SSLDays > 0 && cert > 0 {
+		if sslR != nil && sslR.Enabled && sslR.Threshold > 0 && cert > 0 {
 			days := int(time.Until(time.Unix(cert, 0)).Hours() / 24)
-			cs = append(cs, Check{Key: "s:" + sv.ID + ":ssl", Kind: "ssl", Cond: days <= as.SSLDays, Cooldown: 24 * time.Hour,
+			cs = append(cs, Check{Key: "s:" + sv.ID + ":ssl", Kind: "ssl", Cond: float64(days) <= sslR.Threshold, Cooldown: 24 * time.Hour,
+				Channels: sslR.Channels, NoRecover: sslR.NoRecover,
 				FireMsg: "服务 " + sv.Name + " 的 SSL 证书 " + itoa(days) + " 天后过期", OkMsg: "服务 " + sv.Name + " 的 SSL 证书已更新"})
+		}
+		if svcR == nil || !svcR.Enabled {
+			continue
+		}
+		need := int(svcR.Threshold)
+		if need < 1 {
+			need = 2
 		}
 		for runner, r := range res {
 			rname := runner
@@ -296,7 +353,7 @@ func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
 				rname = n.Name
 			}
 			key := "s:" + sv.ID + ":" + runner
-			cs = append(cs, Check{Key: key + ":down", Kind: "service", Cond: r.Fails >= 2,
+			cs = append(cs, Check{Key: key + ":down", Kind: "service", Cond: r.Fails >= need, Channels: svcR.Channels, NoRecover: svcR.NoRecover,
 				FireMsg: "服务 " + sv.Name + " 故障（" + rname + "）：" + r.Err, OkMsg: "服务 " + sv.Name + " 恢复（" + rname + "）"})
 		}
 	}

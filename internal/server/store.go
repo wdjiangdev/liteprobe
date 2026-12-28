@@ -57,6 +57,12 @@ type AlertSettings struct {
 	RenewDays     int     `json:"renew_days"`
 	SSLDays       int     `json:"ssl_days"`
 	CooldownMin   int     `json:"cooldown_min"` // repeat interval while still firing, 0 = never
+	// v0.2.1: per-event rules, multiple channels, message templates.
+	// The flat thresholds above are legacy and migrated into Rules on load.
+	Rules    map[string]*AlertRule `json:"rules"`
+	Channels []*Channel            `json:"channels"`
+	TitleTpl string                `json:"title_tpl"`
+	BodyTpl  string                `json:"body_tpl"`
 }
 
 type Settings struct {
@@ -81,6 +87,38 @@ type Settings struct {
 	AutoBackup       bool `json:"auto_backup"`
 	AutoBackupKeep   int  `json:"auto_backup_keep"`    // keep newest N, default 7
 	AutoBackupNoHist bool `json:"auto_backup_no_hist"` // exclude history.gob
+	// site
+	SiteDesc   string   `json:"site_desc"`
+	Favicon    string   `json:"favicon"`     // URL of a custom favicon
+	HeaderHTML string   `json:"header_html"` // injected after <body> on public pages
+	FooterHTML string   `json:"footer_html"` // injected before </body> on public pages
+	Private    bool     `json:"private"`     // public pages and API require login or a share link
+	Shares     []*Share `json:"shares"`
+	// history retention (days)
+	HistFineDays   int `json:"hist_fine_days"`   // 1-minute points, 1..3
+	HistCoarseDays int `json:"hist_coarse_days"` // 15-minute points, 7..180
+	// account security
+	TOTPSecret  string   `json:"totp_secret,omitempty"`
+	TOTPBackup  []string `json:"totp_backup,omitempty"` // sha256 of unused backup codes
+	TOTPLastUse int64    `json:"totp_last_use,omitempty"`
+}
+
+// Share is a temporary read-only link to a private site.
+type Share struct {
+	Token   string `json:"token"`
+	Name    string `json:"name"`
+	Expires int64  `json:"expires"` // unix, 0 = never
+	Created int64  `json:"created"`
+}
+
+// Session is one admin login. ID is sha256(cookie value).
+type Session struct {
+	ID       string `json:"id"`
+	Created  int64  `json:"created"`
+	LastSeen int64  `json:"last_seen"`
+	Expires  int64  `json:"expires"`
+	IP       string `json:"ip"`
+	UA       string `json:"ua"`
 }
 
 type Group struct {
@@ -140,6 +178,10 @@ type Node struct {
 	Pending    bool     `json:"pending,omitempty"`
 	KomariUUID string   `json:"komari_uuid,omitempty"`
 	ClaimIPs   []string `json:"claim_ips,omitempty"`
+	// OfflineGrace overrides the offline rule threshold (seconds), 0 = rule default.
+	OfflineGrace int `json:"offline_grace,omitempty"`
+	// AutoRenew advances Expire by one billing cycle once it has passed.
+	AutoRenew bool `json:"auto_renew,omitempty"`
 }
 
 type Service struct {
@@ -173,6 +215,7 @@ type Data struct {
 	Nodes     []*Node     `json:"nodes"`
 	Services  []*Service  `json:"services"`
 	PingTasks []*PingTask `json:"ping_tasks"`
+	Sessions  []*Session  `json:"sessions"`
 }
 
 // Store guards Data and persists it as one JSON file.
@@ -228,9 +271,15 @@ func LoadStore(path string) (*Store, error) {
 		st.AutoBackupKeep = 7
 	}
 	a := &st.Alert
-	if a.OfflineSec == 0 {
-		*a = AlertSettings{OfflineSec: 60, CPU: 90, Mem: 90, Disk: 90, ResMinutes: 5, Loss: 30, Latency: 300,
-			NetMinutes: 5, TrafficPct: 90, RenewDays: 7, SSLDays: 14, CooldownMin: 60}
+	if a.OfflineSec == 0 && a.Rules == nil {
+		*a = AlertSettings{CooldownMin: 60}
+	}
+	MigrateAlert(a)
+	if st.HistFineDays < 1 || st.HistFineDays > 3 {
+		st.HistFineDays = 1
+	}
+	if st.HistCoarseDays < 7 || st.HistCoarseDays > 180 {
+		st.HistCoarseDays = 30
 	}
 	if len(s.D.Groups) == 0 {
 		s.D.Groups = []*Group{{ID: "default", Name: "默认", RegToken: RandHex(16)}}
