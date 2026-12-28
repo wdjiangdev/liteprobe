@@ -157,8 +157,10 @@ func (s *Series) Tick(now int64) {
 }
 
 // Query picks the ring by span: <= 24h uses fine, otherwise coarse.
+// One extra step of slack: callers round "from" down to the step, so a 24h
+// query spans slightly more than 24h and must still use the fine ring.
 func (s *Series) Query(from, to int64) []Point {
-	if to-from <= FineStep*FineSlots {
+	if to-from <= FineStep*(FineSlots+1) {
 		return s.Fine.Range(from, to)
 	}
 	return s.Coarse.Range(from, to)

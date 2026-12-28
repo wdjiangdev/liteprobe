@@ -80,3 +80,25 @@ func TestPruneAndPersist(t *testing.T) {
 		t.Fatal("no points after load")
 	}
 }
+
+// A 24h query whose start was rounded down to the minute must still be served
+// from the 1-minute ring, not the 15-minute one.
+func TestQuery24hUsesFineRing(t *testing.T) {
+	s := NewSeries()
+	now := int64(1_800_000_030)
+	for ts := now - 2*86400; ts <= now; ts += 60 {
+		s.Add(ts, 1)
+	}
+	s.Tick(now + 120)
+	from := (now - 86400) / FineStep * FineStep
+	pts := s.Query(from, now)
+	n := 0
+	for _, p := range pts {
+		if p.V == p.V {
+			n++
+		}
+	}
+	if n < FineSlots-2 {
+		t.Fatalf("24h query returned %d fine points, want ~%d", n, FineSlots)
+	}
+}
