@@ -233,6 +233,8 @@ type NodeView struct {
 	TrafficUsed  uint64        `json:"traffic_used"`
 	TrafficIn    uint64        `json:"traffic_in"`
 	TrafficOut   uint64        `json:"traffic_out"`
+	PeriodUp     uint64        `json:"period_up"`   // current billing period, outbound (= traffic_out)
+	PeriodDown   uint64        `json:"period_down"` // current billing period, inbound (= traffic_in)
 	TrafficQuota uint64        `json:"traffic_quota"`
 	TrafficMode  string        `json:"traffic_mode"`
 	TrafficReset int64         `json:"traffic_reset"`
@@ -329,7 +331,7 @@ func (s *Server) publicState(admin bool) State {
 		v := NodeView{ID: n.ID, Name: n.Name, Group: n.GroupID, Hidden: n.Hidden, Country: firstNonEmpty(n.Country, n.Info.Country),
 			OS: n.Info.OS, Arch: n.Info.Arch, Kernel: n.Info.Kernel, Virt: n.Info.Virt, CPUModel: n.Info.CPUModel, CPUCores: n.Info.CPUCores,
 			IPv4: n.Info.IPv4 != "", IPv6: n.Info.IPv6 != "", Version: n.Info.Version, LastSeen: n.Info.LastSeen,
-			TrafficUsed: n.Traffic.Used(n.Mode), TrafficIn: n.Traffic.In, TrafficOut: n.Traffic.Out,
+			TrafficUsed: n.Traffic.Used(n.Mode), TrafficIn: n.Traffic.In, TrafficOut: n.Traffic.Out, PeriodUp: n.Traffic.Out, PeriodDown: n.Traffic.In,
 			TrafficQuota: uint64(n.QuotaGB * (1 << 30)), TrafficMode: firstNonEmpty(n.Mode, "sum"),
 			TrafficReset: NextReset(now.In(s.loc), n.ResetDay).Unix(),
 			Expire:       n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels,

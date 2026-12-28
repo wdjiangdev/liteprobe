@@ -478,3 +478,23 @@ func TestManualOrder(t *testing.T) {
 		t.Fatal("empty order accepted")
 	}
 }
+
+func TestPublicPeriodUpDown(t *testing.T) {
+	s, ts := newTestServer(t)
+	s.store.mu.Lock()
+	s.store.D.Nodes = append(s.store.D.Nodes, &Node{ID: "p", Name: "P", GroupID: "default", Mode: "max", QuotaGB: 1,
+		Traffic: Traffic{In: 300, Out: 500}, Info: NodeInfo{LastSeen: 1}})
+	s.store.mu.Unlock()
+	for _, p := range []string{"/api/state", "/api/v1/nodes"} {
+		_, m := (&client{t: t, ts: ts}).do("GET", p, nil)
+		b, _ := json.Marshal(m)
+		if p == "/api/v1/nodes" {
+			r, _ := http.Get(ts.URL + p)
+			b, _ = io.ReadAll(r.Body)
+			r.Body.Close()
+		}
+		if !strings.Contains(string(b), `"period_up":500`) || !strings.Contains(string(b), `"period_down":300`) || !strings.Contains(string(b), `"traffic_used":500`) {
+			t.Fatalf("%s: %s", p, b)
+		}
+	}
+}
