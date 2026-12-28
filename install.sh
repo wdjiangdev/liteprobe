@@ -12,8 +12,13 @@ GH_MIRROR="${LP_GITHUB_MIRROR:-}"           # 可选 GitHub 加速前缀，如 h
 SERVER_DIR="/opt/liteprobe"
 AGENT_DIR="/opt/liteprobe-agent"
 
-red() { printf '\033[31m%s\033[0m\n' "$*"; }
-green() { printf '\033[32m%s\033[0m\n' "$*"; }
+if [ -t 1 ]; then # 无 TTY（如 komari 批量执行、cron）时不输出颜色码
+  red() { printf '\033[31m%s\033[0m\n' "$*"; }
+  green() { printf '\033[32m%s\033[0m\n' "$*"; }
+else
+  red() { printf '%s\n' "$*"; }
+  green() { printf '%s\n' "$*"; }
+fi
 die() { red "错误: $*"; exit 1; }
 
 [ "$(id -u)" = "0" ] || die "请使用 root 运行"
@@ -27,8 +32,8 @@ case "$(uname -m)" in
 esac
 
 fetch() { # url dest
-  if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 --retry 2 -o "$2" "$1"
-  elif command -v wget >/dev/null; then wget -q -T 15 -O "$2" "$1"
+  if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 --max-time 180 --retry 2 -o "$2" "$1"
+  elif command -v wget >/dev/null; then wget -q -T 15 -t 2 -O "$2" "$1"
   else die "需要 curl 或 wget"; fi
 }
 
@@ -153,7 +158,19 @@ EOF
   systemctl enable --now liteprobe-agent >/dev/null 2>&1
   sleep 1
   systemctl is-active --quiet liteprobe-agent || die "Agent 启动失败: journalctl -u liteprobe-agent -n 50"
-  green "LiteProbe Agent 已启动，几秒后即可在面板看到该节点。"
+  # 等待最多 30 秒确认已连上面板（Agent 先探测公网 IP，再注册/认领节点）
+  local since line="" i
+  since="$(date '+%Y-%m-%d %H:%M:%S' -d '-5 sec' 2>/dev/null || true)"
+  for i in $(seq 1 30); do
+    line="$(journalctl -u liteprobe-agent --no-pager -o cat ${since:+--since "$since"} 2>/dev/null | grep -E 'connected as node|server: ' | tail -n 1 || true)"
+    [ -n "$line" ] && break
+    sleep 1
+  done
+  case "$line" in
+    *"connected as node"*) green "LiteProbe Agent 安装成功：${line#*connected as }" ;;
+    *"server: "*) die "Agent 已启动但面板拒绝连接（${line#*server: }），请检查 --token" ;;
+    *) green "LiteProbe Agent 已启动（30 秒内未确认连接，稍后在面板查看；日志: journalctl -u liteprobe-agent -n 50）" ;;
+  esac
 }
 
 uninstall_unit() { # name dir
