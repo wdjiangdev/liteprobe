@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -71,20 +72,44 @@ func (s *Server) routes() http.Handler {
 
 	sub, _ := fs.Sub(s.opt.Web, "web")
 	files := http.FileServer(http.FS(sub))
-	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "admin.html") })
-	m.HandleFunc("GET /node", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "node.html") })
-	m.Handle("GET /", files)
+	ver := s.opt.Version
+	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "index.html", ver) })
+	m.HandleFunc("GET /index.html", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "index.html", ver) })
+	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "admin.html", ver) })
+	m.HandleFunc("GET /node", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "node.html", ver) })
+	m.Handle("GET /", staticCache(files))
 	return secHeaders(m)
 }
 
-func serveFile(w http.ResponseWriter, r *http.Request, f fs.FS, name string) {
+var assetRef = regexp.MustCompile(`((?:src|href)="/[A-Za-z0-9_\-]+\.(?:css|js))"`)
+
+// serveFile serves an HTML page with versioned asset URLs (/app.css?v=X), so a
+// new release never pairs fresh HTML with stale CSS/JS from a browser or CDN cache.
+func serveFile(w http.ResponseWriter, r *http.Request, f fs.FS, name, ver string) {
 	b, err := fs.ReadFile(f, name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	v := url.QueryEscape(ver)
+	b = assetRef.ReplaceAll(b, []byte(`$1?v=`+v+`"`))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
 	w.Write(b)
+}
+
+// staticCache: versioned assets may be cached long; everything else must revalidate.
+func staticCache(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("v") != "":
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case strings.HasPrefix(r.URL.Path, "/download/") || r.URL.Path == "/install.sh":
+		default:
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func secHeaders(h http.Handler) http.Handler {
