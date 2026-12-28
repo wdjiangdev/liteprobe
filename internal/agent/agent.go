@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/wdjiangdev/liteprobe/internal/fsutil"
 	"github.com/wdjiangdev/liteprobe/internal/probe"
 	"github.com/wdjiangdev/liteprobe/internal/proto"
 )
@@ -225,7 +226,7 @@ func (a *Agent) persistToken() {
 		return
 	}
 	b, _ := json.Marshal(savedConfig{Server: a.opt.Server, Token: a.opt.Token})
-	if err := os.WriteFile(a.opt.ConfigPath, b, 0600); err != nil {
+	if err := fsutil.WriteAtomic(a.opt.ConfigPath, b, 0600); err != nil {
 		log.Printf("save token: %v", err)
 	}
 }

@@ -9,9 +9,12 @@ import (
 	"encoding/gob"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/wdjiangdev/liteprobe/internal/fsutil"
 )
 
 const (
@@ -248,11 +251,22 @@ func (st *Store) Save(path string) error {
 		f.Close()
 		return err
 	}
-	zw.Close()
+	if err := zw.Close(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	fsutil.SyncDir(filepath.Dir(path))
+	return nil
 }
 
 func (st *Store) Load(path string) error {

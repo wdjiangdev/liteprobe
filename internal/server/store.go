@@ -1,11 +1,17 @@
 package server
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"log"
 	"os"
 	"sync"
+	"time"
+
+	"github.com/wdjiangdev/liteprobe/internal/fsutil"
 
 	"github.com/wdjiangdev/liteprobe/internal/proto"
 )
@@ -165,13 +171,18 @@ func RandHex(n int) string {
 
 func LoadStore(path string) (*Store, error) {
 	s := &Store{path: path}
-	b, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(b, &s.D); err != nil {
-			return nil, err
+	if err := s.loadFile(path); err != nil {
+		if os.IsNotExist(err) && !exists(path+".bak") {
+			// fresh install
+		} else if berr := s.loadFile(path + ".bak"); berr == nil {
+			log.Printf("数据文件 %s 损坏或缺失（%v），已从备份 %s.bak 恢复", path, err, path)
+		} else if !os.IsNotExist(err) {
+			// keep the broken file for inspection and start fresh rather than crash-looping
+			aside := fmt.Sprintf("%s.corrupt-%d", path, time.Now().Unix())
+			_ = os.Rename(path, aside)
+			s.D = Data{}
+			log.Printf("警告：数据文件 %s 损坏（%v）且无可用备份，已移到 %s 并以空配置启动；请用 `liteprobe passwd` 重设管理员密码", path, err, aside)
 		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
 	}
 	st := &s.D.Settings
 	if st.SessionSecret == "" {
@@ -209,12 +220,26 @@ func (s *Store) Save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0600); err != nil {
+	return fsutil.WriteAtomic(s.path, b, 0600)
+}
+
+func (s *Store) loadFile(p string) error {
+	b, err := os.ReadFile(p)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if len(bytes.TrimSpace(b)) == 0 {
+		return fmt.Errorf("文件为空")
+	}
+	var d Data
+	if err := json.Unmarshal(b, &d); err != nil {
+		return err
+	}
+	s.D = d
+	return nil
 }
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func (s *Store) node(id string) *Node {
 	for _, n := range s.D.Nodes {
