@@ -51,7 +51,7 @@
 
 ## `GET /api/v1/nodes/{id}/history?range=24h`
 
-`range` 可选 `1h` `6h` `24h`（1 分钟粒度）、`7d` `30d`（15 分钟粒度）。
+`range` 可选 `1h` `4h` `6h` `24h`（1 分钟粒度）、`7d` `30d`（15 分钟粒度）。
 
 ```json
 {
@@ -59,14 +59,15 @@
   "times": [1798369620, 1798369680],
   "series": {
     "cpu": [3.2, null], "mem": [41.5, null], "disk": [22.0, null], "load": [0.1, null],
-    "in": [1024, null], "out": [2048, null],
+    "swap": [8.1, null], "in": [1024, null], "out": [2048, null],
+    "tcp": [56, null], "udp": [4, null], "procs": [112, null],
     "lat_ct": [180.2, null], "loss_ct": [0, null],
     "lat_cu": [...], "loss_cu": [...], "lat_cm": [...], "loss_cm": [...]
   }
 }
 ```
 
-`null` 表示该时段无数据。`in`/`out` 为平均网速（字节/秒），乘以 `step` 即该时段流量。
+`null` 表示该时段无数据（`swap`/`tcp`/`udp`/`procs` 从 v0.1.8 开始记录）。`in`/`out` 为平均网速（字节/秒），乘以 `step` 即该时段流量。
 
 ## `GET /api/v1/services`
 
