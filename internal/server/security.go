@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"image"
 	"image/png"
 	"io"
 	"log"
@@ -283,9 +284,31 @@ func (s *Server) handleTOTPQR(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	code.Scale = 6
 	w.Header().Set("Content-Type", "image/png")
-	png.Encode(w, code.Image())
+	w.Header().Set("Cache-Control", "no-store")
+	png.Encode(w, qrImage(code, 6))
+}
+
+// qrImage renders the code with a 4-module quiet zone, scale pixels per module.
+func qrImage(c *qr.Code, scale int) image.Image {
+	n := (c.Size + 8) * scale
+	img := image.NewGray(image.Rect(0, 0, n, n))
+	for i := range img.Pix {
+		img.Pix[i] = 0xff
+	}
+	for y := 0; y < c.Size; y++ {
+		for x := 0; x < c.Size; x++ {
+			if c.Black(x, y) {
+				for dy := 0; dy < scale; dy++ {
+					row := ((y+4)*scale+dy)*img.Stride + (x+4)*scale
+					for dx := 0; dx < scale; dx++ {
+						img.Pix[row+dx] = 0
+					}
+				}
+			}
+		}
+	}
+	return img
 }
 
 func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {

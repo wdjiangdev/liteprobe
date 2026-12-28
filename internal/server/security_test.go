@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -394,5 +395,28 @@ func TestBatchOps(t *testing.T) {
 	}
 	if e := s.readAudit("node_batch", "", 0, 0); len(e) < 5 {
 		t.Fatalf("batch ops not audited: %d", len(e))
+	}
+}
+
+func TestTOTPQRCode(t *testing.T) {
+	_, ts := newTestServer(t)
+	a, _, _ := login(t, ts, "Desktop", "secret-pass", "")
+	a.do("POST", "/api/admin/totp/setup", map[string]string{})
+	req, _ := http.NewRequest("GET", ts.URL+"/api/admin/totp/qr.png", nil)
+	for _, k := range a.ck {
+		req.AddCookie(k)
+	}
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	img, err := png.Decode(r.Body)
+	if err != nil || img.Bounds().Dx() < 150 {
+		t.Fatalf("qr png: %v %v", err, img)
+	}
+	// the corner finder pattern sits inside the quiet zone: dark at (4.5, 4.5) modules
+	if gr, _, _, _ := img.At(4*6+3, 4*6+3).RGBA(); gr != 0 {
+		t.Fatal("finder pattern not where expected (QR not scaled)")
 	}
 }

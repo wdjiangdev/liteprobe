@@ -303,6 +303,7 @@ type dashNode struct {
 type dashExpire struct {
 	ID        string  `json:"id"`
 	Name      string  `json:"name"`
+	Country   string  `json:"country"`
 	Expire    string  `json:"expire"`
 	Days      int     `json:"days"`
 	Price     float64 `json:"price"`
@@ -349,7 +350,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		cc := firstNonEmpty(n.Country, n.Info.Country)
 		if d := s.daysLeft(n.Expire, now); d != -9999 && d <= 30 {
-			expiring = append(expiring, dashExpire{n.ID, n.Name, n.Expire, d, n.Price, n.Currency, n.Cycle, n.AutoRenew})
+			expiring = append(expiring, dashExpire{n.ID, n.Name, cc, n.Expire, d, n.Price, n.Currency, n.Cycle, n.AutoRenew})
 		}
 		var ti, to float64
 		for _, p := range s.hist.Query("n:"+n.ID+":in", from, now.Unix()) {
