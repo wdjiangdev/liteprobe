@@ -172,8 +172,8 @@ type Node struct {
 	Remark       string   `json:"remark"`
 	Info         NodeInfo `json:"info"`
 	Traffic      Traffic  `json:"traffic"`
-	// Pending marks a node imported from another panel that no agent has
-	// claimed yet (待接入). ClaimIPs are the known public addresses an agent may
+	// Pending marks a node no agent has claimed yet (待接入). KomariUUID is
+	// kept only so data from v0.2.0/v0.2.1 imports round-trips. ClaimIPs are the known public addresses an agent may
 	// claim it by; admin-only, never in public output.
 	Pending    bool     `json:"pending,omitempty"`
 	KomariUUID string   `json:"komari_uuid,omitempty"`

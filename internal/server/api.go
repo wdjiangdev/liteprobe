@@ -69,8 +69,6 @@ func (s *Server) routes() http.Handler {
 	a("GET /api/admin/backups", s.handleLocalBackups)
 	a("POST /api/admin/backups", s.handleLocalBackupNow)
 	a("GET /api/admin/backups/{name}", s.handleLocalBackupGet)
-	a("POST /api/admin/komari/preview", s.handleKomariPreview)
-	a("POST /api/admin/komari/import", s.handleKomariImport)
 	a("GET /api/admin/sessions", s.handleSessions)
 	a("POST /api/admin/sessions/revoke", s.handleSessionRevoke)
 	a("POST /api/admin/totp/setup", s.handleTOTPSetup)

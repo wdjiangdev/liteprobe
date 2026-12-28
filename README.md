@@ -51,7 +51,7 @@ curl -fsSL https://probe.example.com/install.sh | bash -s -- agent --server http
 ```
 
 - 批量安装：**节点 → 批量安装命令**（全局注册令牌）或 **分组** 页面的注册命令（分组注册令牌），所有机器用同一条命令，自动注册；同一台机器重复执行不会重复创建（按 machine-id 识别）。`--name 名称` 可指定节点名。
-- 安装命令无交互、无 TTY 也能跑（适合 komari 等面板的批量远程执行），结束时打印 `LiteProbe Agent 安装成功：node "名称" (id)` 或明确的失败原因。
+- 安装命令无交互、无 TTY 也能跑（适合其他面板的批量远程执行或 SSH 批量下发），结束时打印 `LiteProbe Agent 安装成功：node "名称" (id)` 或明确的失败原因。
 - Agent 二进制优先从 GitHub Releases 下载，失败时从面板自身 `/download/agent-linux-{amd64,arm64}` 下载（`--from server` 可强制从面板下载）。
 - 安装到 `/opt/liteprobe-agent`，服务名 `liteprobe-agent`，同一台机器可同时运行服务端和 Agent，也可与其他探针 Agent 共存。
 - `--no-update` 禁止自更新。卸载：`curl -fsSL https://probe.example.com/install.sh | bash -s -- uninstall-agent`。
@@ -72,18 +72,13 @@ docker run -d --name liteprobe-agent --restart=always --net=host --pid=host \
 
 也可以用仓库里的 [docker-compose.yml](docker-compose.yml)。不挂载宿主 `/proc` 时，Agent 会按容器的 cgroup 限制显示 CPU 和内存。
 
-## 从 komari 迁移
+## 待接入节点与按 IP 认领
 
-1. **后台 → 设置 → 从 komari 导入**，填 komari 面板地址（读取公开接口 `/api/nodes`，服务器访问不到时可直接粘贴它的返回内容）。
-2. 想让各机器自动认领节点，再粘贴 komari 后台客户端列表（登录 komari 后访问 `/api/admin/client/list`，复制全部 JSON）。公开接口不含 IP；粘贴的 IP 只保存在后台，不会出现在首页或公开 API。
-3. 点「预览」检查映射，可取消勾选、改国家代码；与现有节点重名 / 同 IP / 已导入过的可选择跳过或合并。确认后节点以「**待接入**」状态出现在后台（不在首页显示、不告警）。
-4. **节点 → 批量安装命令**，复制那一条命令，在所有机器上执行（如 komari 后台的批量执行，全选节点）。Agent 连上后：
-   - 公网 IPv4/IPv6 与某个待接入节点的认领 IP 相同 → 绑定到该节点，保留名称、分组、计费、到期、标签；
-   - 否则加了 `--name 节点名` 且与待接入节点名称完全一致 → 按名称认领；
-   - 都不匹配 → 在第一个分组新建节点（以主机名命名）。
-5. LiteProbe Agent 与 komari-agent 可以并存，确认无误后再自行卸载 komari。
+在后台先建好节点（填名称、分组、计费等），再让各机器用同一条批量安装命令接入：
 
-字段映射：分组按名称创建（空分组 → 默认）；地区旗帜 emoji → 国家代码；`price` -1 → 免费，0（komari 的「未设置」）可选导入为免费或不设价格；`billing_cycle` 天数按 komari 的区间换算成 月/季/半年/年/两年/三年/五年，-1 → 一次性；`expired_at` 年份 ≥ 2200 视为长期（不设到期）；`tags` 原样作为首页标签（`文字<red>` 格式相同）；`public_remark` → 公开备注；`weight` → 排序；`hidden` → 隐藏；`traffic_limit` → 月流量配额 GB，`traffic_limit_type` sum/max/up/down → 入+出/取大/仅出站/仅入站（min 不支持，按取大）。
+- 处于「**待接入**」状态的节点不在首页和公开 API 显示、不告警；编辑这类节点时可填写「认领 IP」（仅后台可见）。
+- **节点 → 批量安装命令** 在所有机器上执行后，Agent 连上时：公网 IPv4/IPv6 与某个待接入节点的认领 IP 相同 → 绑定到该节点并保留名称、分组、计费、到期、标签；否则加了 `--name 节点名` 且与待接入节点名称完全一致 → 按名称认领；都不匹配 → 在第一个分组新建节点。
+- 被多个节点共用、或已被在线节点使用的 IP 不用于认领（NAT 机器请用 IPv6 或 `--name`）。
 
 ## 备份与恢复
 

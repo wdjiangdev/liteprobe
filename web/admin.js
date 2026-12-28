@@ -110,7 +110,6 @@ const installCmd = tok => `curl -fsSL ${D.base_url}/install.sh | bash -s -- agen
 // ---- nodes ----
 function nodeTags(n) {
   let t = n.pending ? '<span class="tag warn">待接入</span>' : '';
-  if (n.komari_uuid) t += '<span class="tag" title="从 komari 导入">komari</span>';
   if (n.hidden) t += '<span class="tag">隐藏</span>';
   if (n.mute) t += '<span class="tag warn">静音</span>';
   if (n.no_update) t += '<span class="tag">禁止更新</span>';
@@ -252,11 +251,11 @@ function showBatchCmd() {
   const cmd = installCmd(tok);
   const pend = (D.nodes || []).filter(n => n.pending);
   const noIP = pend.filter(n => !(n.claim_ips || []).length).length;
-  dialog('批量安装命令', `<p class="muted">同一条命令可在所有机器上执行（例如用 komari 的批量远程执行，或 SSH 批量下发），以 root 运行：</p><pre id="cmdText">${esc(cmd)}</pre>
+  dialog('批量安装命令', `<p class="muted">同一条命令可在所有机器上执行（例如用其他面板的批量远程执行，或 SSH 批量下发），以 root 运行：</p><pre id="cmdText">${esc(cmd)}</pre>
     <ul class="muted tight"><li>公网 IPv4/IPv6 与某个<b>待接入</b>节点的认领 IP 相同 → 绑定到该节点，保留名称、分组、计费和标签</li>
     <li>否则在第一个分组「${esc(D.groups[0].name)}」新建节点，以主机名命名；同一台机器重复执行不会重复创建</li>
     <li>没有 IP 的待接入节点：在命令末尾加 <code>--name '节点名'</code>（与后台名称完全一致）按名称认领</li></ul>
-    ${pend.length ? `<p class="${noIP ? 'warn' : 'muted'}">当前待接入 ${pend.length} 台${noIP ? `，其中 ${noIP} 台没有已知 IP（只能按 --name 或单独的安装命令接入；也可在「设置 → 从 komari 导入」粘贴 komari 客户端列表补充 IP，重复项选「合并」）` : ''}。</p>` : ''}
+    ${pend.length ? `<p class="${noIP ? 'warn' : 'muted'}">当前待接入 ${pend.length} 台${noIP ? `，其中 ${noIP} 台没有已知 IP（只能按 --name 或单独的安装命令接入；也可在「编辑节点」里填写认领 IP）` : ''}。</p>` : ''}
     <p class="muted">Docker：</p><pre>docker run -d --name liteprobe-agent --restart=always --net=host --pid=host -v /proc:/host/proc:ro -v /:/host/root:ro -v liteprobe-agent:/data -e LP_SERVER=${esc(D.base_url)} -e LP_TOKEN=${esc(tok)} -e LP_CONFIG=/data/agent.json -e LP_PROC=/host/proc -e LP_ROOT=/host/root ghcr.io/wdjiangdev/liteprobe agent</pre>
     <div class="acts"><button type="button" class="btn sm" id="resetReg">重置全局注册令牌</button><span class="muted">重置后旧命令失效，已接入的节点不受影响。</span></div>`,
     () => copy(cmd), '复制命令');
@@ -410,9 +409,9 @@ function settings() {
   $('#pane').innerHTML = pageHead('设置', `当前版本 v${esc(D.version)}`) +
     `<div id="setForm">${SET_SECTIONS.map(([t, d, f]) => sect(t, d, formHTML(f, D.settings))).join('')}</div>
     <div class="savebar"><button class="btn primary" id="saveSet">保存设置</button></div>` +
-    backupSect() + komariSect();
+    backupSect();
   $('#saveSet').onclick = () => act('/api/admin/settings', readForm($('#setForm'), SET_FIELDS));
-  bindBackup(); bindKomari();
+  bindBackup();
 }
 
 // ---- backup / restore ----
@@ -464,79 +463,6 @@ async function upload(path, file) {
   let j = null; try { j = await r.json(); } catch (e) { }
   if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
   return j;
-}
-
-// ---- import from komari ----
-let KM = null; // last preview
-function komariSect() {
-  return sect('从 komari 导入', '读取 komari 面板的公开接口 <code>/api/nodes</code>，导入名称、分组、地区、价格/周期、到期、标签、公开备注、排序、隐藏和流量配额。导入的节点为「待接入」：在各机器上运行「节点 → 批量安装命令」后按公网 IP 自动认领。公开接口不含 IP，如需按 IP 认领，请在下面粘贴 komari 后台的客户端列表（登录 komari 后打开 <code>/api/admin/client/list</code> 复制全部内容）；IP 只存在后台，不会公开。',
-    `<div class="form" id="kmForm">
-      <div class="fld wide"><label>komari 面板地址</label><input name="url" placeholder="https://komari.example.com" autocapitalize="off" spellcheck="false"></div>
-      <div class="fld wide"><label>komari 客户端列表 JSON（可选，含 IP，用于按 IP 认领）</label><textarea name="clients_json" rows="3" placeholder='[{"uuid":"…","name":"…","ipv4":"…","ipv6":"…"}, …]'></textarea></div>
-      <details class="fld wide km-adv"><summary class="muted">面板无法从服务器访问？改为粘贴 /api/nodes 的返回内容</summary><textarea name="nodes_json" rows="3" placeholder='{"status":"success","data":[…]}'></textarea></details>
-      <div class="fld half"><label>价格为 0（komari 里表示未设置）</label><select name="zero_free"><option value="1">导入为「免费」</option><option value="0">不设置价格</option></select></div>
-      <div class="fld half"><label>与现有节点重名 / 同 IP / 已导入过</label><select name="dup"><option value="skip">跳过</option><option value="merge">合并（更新计费、标签、分组和认领 IP，保留名称与 Agent）</option></select></div>
-    </div><div class="acts"><button class="btn primary" id="kmPreview">预览</button></div><div id="kmOut"></div>`);
-}
-function kmReq() {
-  const f = $('#kmForm');
-  return { url: $('[name=url]', f).value.trim(), clients_json: $('[name=clients_json]', f).value, nodes_json: $('[name=nodes_json]', f).value,
-    zero_free: $('[name=zero_free]', f).value === '1', dup: $('[name=dup]', f).value };
-}
-const DUPS = { uuid: '已导入过', ip: '同 IP', name: '重名' };
-function kmPriceText(it) {
-  if (it.price < 0) return '免费';
-  if (!it.price) return '<span class="muted">-</span>';
-  return esc((CUR[it.currency] || it.currency + ' ') + it.price) + (it.cycle ? ' / ' + esc(cycleLabel(it.cycle)) : '');
-}
-function renderKomari() {
-  const items = KM.items, dup = $('[name=dup]').value;
-  const willSkip = it => it.skip || (it.dup_id && dup === 'skip');
-  const n = items.filter(it => !willSkip(it)).length;
-  const groups = [...new Set(items.map(it => it.group))];
-  const row = (it, i) => {
-    const st = it.dup_id ? `<span class="tag ${dup === 'skip' ? '' : 'warn'}" title="现有节点：${esc(it.dup_name)}">${DUPS[it.dup_reason] || '重复'} · ${dup === 'skip' ? '跳过' : '合并'}</span>` : '<span class="tag ok-t">新建</span>';
-    const warn = (it.warnings || []).length ? `<div class="km-warn" title="${esc(it.warnings.join('\n'))}">⚠ ${esc(it.warnings[0])}${it.warnings.length > 1 ? ` 等 ${it.warnings.length} 条` : ''}</div>` : '';
-    return `<div class="km-row ${willSkip(it) ? 'off' : ''}" data-i="${i}">
-      <label class="km-sel"><input type="checkbox" data-sel="${i}" ${it.skip ? '' : 'checked'} aria-label="导入 ${esc(it.name)}"></label>
-      <div class="km-name"><div class="cell-name"><span class="flag">${flag(it.country)}</span><b class="nm" title="${esc(it.name)}">${esc(it.name)}</b></div>${it.tags ? `<div class="tags">${it.tags.split(/[;；]/).filter(Boolean).map(x => { const m = x.trim().match(/^(.*?)\s*<([a-z]+)>$/i); return m ? tagHTML(m[1], m[2].toLowerCase()) : tagHTML(x.trim(), 'indigo'); }).join('')}</div>` : ''}${warn}</div>
-      <div class="km-c"><span class="km-l">分组</span><span class="tag">${esc(it.group)}</span>${it.hidden ? ' <span class="tag">隐藏</span>' : ''}</div>
-      <div class="km-c"><span class="km-l">国家</span><input class="km-cc" data-cc="${i}" value="${esc(it.country)}" maxlength="2" placeholder="${esc(it.region || '--')}" aria-label="国家代码"></div>
-      <div class="km-c"><span class="km-l">价格</span>${kmPriceText(it)}</div>
-      <div class="km-c"><span class="km-l">到期</span>${it.long_term ? '长期' : it.expire ? esc(it.expire) : '<span class="muted">-</span>'}</div>
-      <div class="km-c"><span class="km-l">流量</span>${it.quota_gb ? esc(fmtBytes(it.quota_gb * 1073741824, 0)) + ' · ' + ({ sum: '入+出', max: '取大', out: '出', in: '入' })[it.mode] : '<span class="muted">不限</span>'}</div>
-      <div class="km-c"><span class="km-l">IP</span>${(it.ips || []).length ? `<span title="${esc(it.ips.join('\n'))}">${it.ips.length} 个</span>` : '<span class="muted">无</span>'}</div>
-      <div class="km-c km-st">${st}</div></div>`;
-  };
-  $('#kmOut').innerHTML = `<div class="km-sum"><b>${items.length}</b> 个节点 · <b>${groups.length}</b> 个分组 · 有 IP <b>${KM.with_ip}</b> 个 · 重复 <b>${items.filter(it => it.dup_id).length}</b> 个 · 将导入 <b id="kmN">${n}</b> 个
-      <span class="spacer"></span><label class="chk"><input type="checkbox" id="kmAll" checked><span>全选</span></label></div>
-    <div class="km-list"><div class="km-row km-head"><span></span><span>名称 / 标签</span><span>分组</span><span>国家</span><span>价格</span><span>到期</span><span>流量配额</span><span>IP</span><span>处理</span></div>${items.map(row).join('')}</div>
-    <div class="acts"><button class="btn primary" id="kmGo" ${n ? '' : 'disabled'}>确认导入 ${n} 个节点</button><button class="btn" id="kmCancel">取消</button></div>`;
-  $$('[data-sel]').forEach(c => c.onchange = () => { items[+c.dataset.sel].skip = !c.checked; renderKomari(); });
-  $$('[data-cc]').forEach(c => c.onchange = () => { items[+c.dataset.cc].country = c.value.trim().toUpperCase(); renderKomari(); });
-  $('#kmAll').checked = items.every(it => !it.skip);
-  $('#kmAll').onchange = e => { items.forEach(it => it.skip = !e.target.checked); renderKomari(); };
-  $('#kmCancel').onclick = () => { KM = null; $('#kmOut').innerHTML = ''; };
-  $('#kmGo').onclick = async () => {
-    $('#kmGo').disabled = true;
-    try {
-      const r = await api('/api/admin/komari/import', { items, dup: $('[name=dup]').value });
-      const x = r.result; KM = null;
-      toast(`已导入 ${x.created} 个${x.merged ? `，合并 ${x.merged} 个` : ''}${x.skipped ? `，跳过 ${x.skipped} 个` : ''}`);
-      await load(); tab = 'nodes'; history.replaceState(null, '', '#nodes'); renderNav(); render(); window.scrollTo(0, 0);
-    } catch (e) { toast('失败：' + e.message); $('#kmGo').disabled = false; }
-  };
-}
-function bindKomari() {
-  $('#kmPreview').onclick = async () => {
-    const q = kmReq();
-    if (!q.url && !q.nodes_json.trim()) { toast('请填写 komari 面板地址'); return; }
-    $('#kmPreview').disabled = true; $('#kmOut').innerHTML = '<p class="muted">正在读取…</p>';
-    try { KM = await api('/api/admin/komari/preview', q); renderKomari(); }
-    catch (e) { $('#kmOut').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
-    $('#kmPreview').disabled = false;
-  };
-  $('[name=dup]').onchange = () => KM && renderKomari();
 }
 
 // ---- shared bits for the v0.2.1 pages ----
@@ -829,9 +755,9 @@ async function totpSetup() {
 // ---- audit log ----
 const AUDIT_ACTIONS = { login: '登录', login_fail: '登录失败', logout: '退出', password: '修改密码', settings: '修改设置', node_save: '保存节点', node_delete: '删除节点', node_batch: '批量操作',
   group_save: '保存分组', group_delete: '删除分组', service_save: '保存服务监控', service_delete: '删除服务监控', ping_save: '保存延迟任务', ping_delete: '删除延迟任务', alert_test: '测试通知',
-  backup_restore: '导入备份', backup_local: '本地备份', komari_import: 'komari 导入', session_revoke: '撤销会话', totp_enable: '开启两步验证', totp_disable: '关闭两步验证',
+  backup_restore: '导入备份', backup_local: '本地备份', komari_import: 'komari 导入（旧版）', session_revoke: '撤销会话', totp_enable: '开启两步验证', totp_disable: '关闭两步验证',
   share_create: '创建分享链接', share_delete: '撤销分享链接', data_cleanup: '清理数据', auto_renew: '自动续费' };
-const AUDIT_GROUPS = [['', '全部'], ['login', '登录'], ['settings', '设置'], ['node', '节点'], ['backup', '备份'], ['komari', '导入'], ['totp', '两步验证'], ['session', '会话'], ['share', '分享'], ['auto_renew', '自动续费']];
+const AUDIT_GROUPS = [['', '全部'], ['login', '登录'], ['settings', '设置'], ['node', '节点'], ['backup', '备份'], ['totp', '两步验证'], ['session', '会话'], ['share', '分享'], ['auto_renew', '自动续费']];
 let AUD = { list: [], page: 0 };
 async function audit() {
   $('#pane').innerHTML = pageHead('操作日志', '登录、设置与节点改动、导入与备份、批量操作等，保留 90 天。') +

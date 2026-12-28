@@ -211,30 +211,6 @@ ul.tight{margin:8px 0;padding-left:18px;font-size:13px;line-height:1.7}
 .bk-list{margin-top:8px;font-size:12px}
 .bk-item{display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px dashed var(--border);min-width:0}
 .bk-item code{flex:1;min-width:0}
-/* komari 导入预览 */
-.km-adv summary{cursor:pointer;font-size:12px;margin:4px 0}
-.km-sum{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin:14px 0 8px;font-size:13px}
-.km-sum b{font-family:var(--mono)}
-.km-list{border:1px solid var(--border);border-radius:var(--r);overflow:hidden;background:var(--card)}
-.km-row{display:grid;grid-template-columns:32px minmax(160px,2.2fr) minmax(70px,1fr) 64px minmax(90px,1.1fr) 94px minmax(80px,1fr) 44px 96px;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--border);font-size:13px;min-height:44px}
-.km-row:last-child{border-bottom:0}
-.km-row>*{min-width:0}
-.km-row.off{opacity:.45}
-.km-head{font-size:12px;color:var(--muted);background:var(--grid);min-height:0}
-.km-l{display:none}
-.km-name .tags{margin-top:3px}
-.km-warn{font-size:11px;color:var(--warn);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.km-cc{width:52px;min-height:28px!important;padding:2px 6px;text-transform:uppercase;font-family:var(--mono);font-size:13px!important}
-.km-c{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.km-sel input{width:16px;height:16px}
-@media (max-width:1100px){
-  .km-head{display:none}
-  .km-row{grid-template-columns:28px minmax(0,1fr) minmax(0,1fr);gap:4px 10px;padding:10px 12px}
-  .km-sel{grid-row:span 5;align-self:start;padding-top:2px}
-  .km-name{grid-column:2/-1}
-  .km-l{display:inline-block;width:38px;color:var(--muted);font-size:12px}
-  .km-st{grid-column:2/-1}
-}
 /* 平板：表格收窄 */
 @media (max-width:1000px){.adm{--nav-w:176px}.adm-main{padding:16px}.atable .c-ip,.atable .c-target{max-width:150px}}
 /* 手机 / 窄屏 */

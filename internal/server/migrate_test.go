@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -156,126 +155,23 @@ func TestLocalAutoBackupKeepsN(t *testing.T) {
 	}
 }
 
-func loadFixture(t *testing.T, name string) []byte {
-	b, err := os.ReadFile(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-func TestKomariMapping(t *testing.T) {
-	nodes, err := ParseKomariList(loadFixture(t, "komari_nodes.json"))
-	if err != nil || len(nodes) != 6 {
-		t.Fatalf("parse: %v %d", err, len(nodes))
-	}
-	clients, err := ParseKomariList(loadFixture(t, "komari_clients.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	loc := time.FixedZone("CST", 8*3600)
-	items := MapKomari(nodes, clients, loc, true)
-	by := map[string]ImportItem{}
-	for _, it := range items {
-		by[it.Name] = it
-	}
-	tk := by["Tokyo ARM"]
-	if tk.Country != "JP" || tk.Group != "Cloud A" || tk.Price != -1 || tk.Cycle != "月" || tk.Expire != "" || !tk.LongTerm ||
-		tk.Tags != "500 Mbps<red>;长期" || tk.PublicRemark != "免费机" || tk.QuotaGB != 10240 || tk.Mode != "max" || tk.Sort != 3 ||
-		tk.Currency != "USD" || len(tk.IPs) != 2 || tk.IPs[0] != "203.0.113.10" {
-		t.Errorf("tokyo: %+v", tk)
-	}
-	hk := by["Hong Kong VPS"]
-	// 2027-03-15T15:59:59Z is 2027-03-15 23:59 in UTC+8
-	if hk.Country != "HK" || hk.Group != "默认" || hk.Price != 10 || hk.Expire != "2027-03-15" || !hk.Hidden || hk.QuotaGB != 1024 || hk.Mode != "sum" || len(hk.IPs) != 1 {
-		t.Errorf("hk: %+v", hk)
-	}
-	fr := by["Frankfurt"]
-	if fr.Currency != "EUR" || fr.Cycle != "年" || fr.Expire != "2027-01-10" || fr.Mode != "out" || fr.QuotaGB != 500 || len(fr.IPs) != 1 || fr.IPs[0] != "2001:db8::30" {
-		t.Errorf("frankfurt: %+v", fr)
-	}
-	fb := by["Free Box"]
-	if fb.Price != -1 || fb.Cycle != "一次性" || fb.Currency != "CNY" || fb.Expire != "" || fb.LongTerm {
-		t.Errorf("free box: %+v", fb)
-	}
-	od := by["Odd Cycle"]
-	if od.Country != "" || od.Cycle != "" || od.Expire != "" || od.Currency != "USD" || od.Mode != "max" || len(od.Warnings) < 3 {
-		t.Errorf("odd: %+v", od)
-	}
-	kr := by["Seoul 3Y"]
-	if kr.Country != "KR" || kr.Cycle != "三年" || kr.Mode != "in" || kr.QuotaGB != 1 {
-		t.Errorf("seoul: %+v", kr)
-	}
-	// price 0 kept as "未设置" when zeroFree is off
-	if it := MapKomari(nodes[:1], nil, loc, false)[0]; it.Price != 0 || len(it.IPs) != 0 {
-		t.Errorf("zeroFree=false: %+v", it)
-	}
-	for _, c := range []struct {
-		d    int
-		want string
-	}{{30, "月"}, {31, "月"}, {92, "季"}, {180, "半年"}, {365, "年"}, {730, "两年"}, {1095, "三年"}, {1825, "五年"}, {-1, "一次性"}, {0, ""}, {45, ""}} {
-		if got := KomariCycle(c.d); got != c.want {
-			t.Errorf("cycle %d = %q want %q", c.d, got, c.want)
-		}
-	}
-}
-
-func TestKomariImportAndClaim(t *testing.T) {
+// Pending (待接入) nodes — created by earlier versions' import or by hand —
+// are claimed by public IP or --name through the registration token.
+func TestPendingClaim(t *testing.T) {
 	s, ts := newTestServer(t)
-	ck := adminLogin(t, ts)
 	s.store.mu.Lock()
-	s.store.D.Nodes = append(s.store.D.Nodes, &Node{ID: "old", Name: "Free Box", Token: "tok-old", GroupID: "default"})
+	for _, n := range []*Node{
+		{ID: "tk", Name: "Tokyo ARM", Token: "t-tk", GroupID: "default", Pending: true, Price: -1, Tags: "500 Mbps<red>;长期", ClaimIPs: []string{"203.0.113.10"}},
+		{ID: "fra", Name: "Frankfurt", Token: "t-fra", GroupID: "default", Pending: true, ClaimIPs: []string{"2001:db8::30"}},
+		{ID: "odd", Name: "Odd Cycle", Token: "t-odd", GroupID: "default", Pending: true},
+		{ID: "hk", Name: "Hong Kong VPS", Token: "t-hk", GroupID: "default", Pending: true, ClaimIPs: []string{"198.51.100.20"}},
+	} {
+		s.store.D.Nodes = append(s.store.D.Nodes, n)
+	}
 	s.store.mu.Unlock()
-
-	req, _ := json.Marshal(map[string]any{"nodes_json": string(loadFixture(t, "komari_nodes.json")), "clients_json": string(loadFixture(t, "komari_clients.json"))})
-	r, body := adminDo(t, ts, ck, "POST", "/api/admin/komari/preview", bytes.NewReader(req))
-	if r.StatusCode != 200 {
-		t.Fatalf("preview: %d %s", r.StatusCode, body)
-	}
-	var pv struct {
-		Items  []ImportItem `json:"items"`
-		WithIP int          `json:"with_ip"`
-	}
-	json.Unmarshal(body, &pv)
-	if len(pv.Items) != 6 || pv.WithIP != 3 {
-		t.Fatalf("preview items: %d with_ip %d", len(pv.Items), pv.WithIP)
-	}
-	dups := 0
-	for i := range pv.Items {
-		if pv.Items[i].DupReason == "name" && pv.Items[i].DupID == "old" {
-			dups++
-		}
-		if pv.Items[i].Name == "Odd Cycle" {
-			pv.Items[i].Country = "nl" // manual override from the preview table
-		}
-		if pv.Items[i].Name == "Seoul 3Y" {
-			pv.Items[i].Skip = true
-		}
-	}
-	if dups != 1 {
-		t.Fatalf("duplicate by name not flagged")
-	}
-	req, _ = json.Marshal(map[string]any{"items": pv.Items, "dup": "skip"})
-	r, body = adminDo(t, ts, ck, "POST", "/api/admin/komari/import", bytes.NewReader(req))
-	var ir struct{ Result ImportResult }
-	json.Unmarshal(body, &ir)
-	if r.StatusCode != 200 || ir.Result.Created != 4 || ir.Result.Skipped != 2 || ir.Result.GroupsCreated != 2 {
-		t.Fatalf("import: %d %s", r.StatusCode, body)
-	}
 	pending := map[string]*Node{}
 	for _, n := range s.store.D.Nodes {
-		if n.Pending {
-			pending[n.Name] = n
-		}
-	}
-	if len(pending) != 4 || pending["Odd Cycle"].Country != "NL" || pending["Tokyo ARM"].KomariUUID == "" || s.store.group(pending["Hong Kong VPS"].GroupID).Name != "默认" {
-		t.Fatalf("pending nodes: %+v", pending)
-	}
-	// importing again is idempotent (komari uuid matches)
-	r, body = adminDo(t, ts, ck, "POST", "/api/admin/komari/import", bytes.NewReader(req))
-	json.Unmarshal(body, &ir)
-	if ir.Result.Created != 0 {
-		t.Fatalf("re-import created duplicates: %s", body)
+		pending[n.Name] = n
 	}
 
 	// pending nodes and their IPs never appear publicly
@@ -288,7 +184,7 @@ func TestKomariImportAndClaim(t *testing.T) {
 
 	glob := s.store.D.Settings.RegToken
 	// 1) claim by public IPv4 reported by the agent
-	_, w := dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.0"})
+	_, w := dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.2"})
 	tk := pending["Tokyo ARM"]
 	if w.NodeID != tk.ID || w.NodeToken != tk.Token || w.Name != "Tokyo ARM" {
 		t.Fatalf("claim by IPv4 failed: %+v", w)
@@ -297,43 +193,66 @@ func TestKomariImportAndClaim(t *testing.T) {
 		t.Fatalf("claimed node lost metadata: %+v", tk)
 	}
 	// 2) claim by IPv6 written differently
-	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "fra", MachineID: "m-fra", IPv6: "2001:db8:0::30", Version: "0.2.0"})
+	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "fra", MachineID: "m-fra", IPv6: "2001:db8:0::30", Version: "0.2.2"})
 	if w.NodeID != pending["Frankfurt"].ID {
 		t.Fatalf("claim by IPv6 failed: %+v", w)
 	}
 	// 3) group token + exact --name fallback
 	grp := s.store.D.Groups[0].RegToken
-	_, w = dialAgent(t, ts, proto.Hello{Token: grp, Hostname: "box", MachineID: "m-odd", IPv4: "192.0.2.99", Name: "Odd Cycle", Version: "0.2.0"})
+	_, w = dialAgent(t, ts, proto.Hello{Token: grp, Hostname: "box", MachineID: "m-odd", IPv4: "192.0.2.99", Name: "Odd Cycle", Version: "0.2.2"})
 	if w.NodeID != pending["Odd Cycle"].ID {
 		t.Fatalf("claim by name failed: %+v", w)
 	}
 	// 4) no match → a new node (named by --name), pending ones untouched
 	before := len(s.store.D.Nodes)
-	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "other", MachineID: "m-other", IPv4: "192.0.2.50", Name: "Brand New", Version: "0.2.0"})
+	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "other", MachineID: "m-other", IPv4: "192.0.2.50", Name: "Brand New", Version: "0.2.2"})
 	if len(s.store.D.Nodes) != before+1 || w.Name != "Brand New" || !pending["Hong Kong VPS"].Pending {
 		t.Fatalf("unmatched agent: %+v", w)
 	}
 	// 5) a claimed node is not claimed twice; same machine re-registering keeps its node
-	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.0"})
+	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.2"})
 	if w.NodeID != tk.ID {
 		t.Fatalf("re-register: %+v", w)
 	}
-	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "impostor", MachineID: "m-x", IPv4: "203.0.113.10", Version: "0.2.0"})
+	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "impostor", MachineID: "m-x", IPv4: "203.0.113.10", Version: "0.2.2"})
 	if w.NodeID == tk.ID {
 		t.Fatal("claimed node claimed again")
 	}
-	// 6) merge mode fills IPs into an existing pending node
-	req, _ = json.Marshal(map[string]any{"items": []ImportItem{{UUID: "11111111-aaaa-4bbb-8ccc-000000000002", Name: "Hong Kong VPS", IPs: []string{"198.51.100.21"}, Mode: "sum", Currency: "USD"}}, "dup": "merge"})
-	adminDo(t, ts, ck, "POST", "/api/admin/komari/import", bytes.NewReader(req))
-	if hk := pending["Hong Kong VPS"]; !contains(hk.ClaimIPs, "198.51.100.21") || !contains(hk.ClaimIPs, "198.51.100.20") {
-		t.Fatalf("merge IPs: %+v", hk.ClaimIPs)
-	}
 }
 
-func TestRegionToCountry(t *testing.T) {
-	for in, want := range map[string]string{"🇭🇰": "HK", "🇺🇸": "US", "jp": "JP", "🏳️": "", "": "", "🇺🇳": "UN"} {
-		if got := RegionToCountry(in); got != want {
-			t.Errorf("%q → %q want %q", in, got, want)
-		}
+// data.json written by v0.2.0/v0.2.1 (komari_uuid, claim_ips, pending) still
+// loads after the komari import was removed, and the fields survive a save.
+func TestLegacyKomariFieldsLoad(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "data.json")
+	legacy := `{"settings":{"site_title":"t","reg_token":"rt"},"groups":[{"id":"default","name":"默认","reg_token":"gt"}],
+"nodes":[
+ {"id":"a","name":"Live Imported","token":"ta","group_id":"default","komari_uuid":"11111111-aaaa-4bbb-8ccc-000000000001","claim_ips":["203.0.113.5"],"price":5,"currency":"USD","cycle":"month","info":{"ipv4":"203.0.113.5","last_seen":1700000000}},
+ {"id":"b","name":"Still Pending","token":"tb","group_id":"default","pending":true,"komari_uuid":"11111111-aaaa-4bbb-8ccc-000000000002","claim_ips":["2001:db8::b"]},
+ {"id":"c","name":"Plain","token":"tc","group_id":"default"}
+]}`
+	if err := os.WriteFile(p, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadStore(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.D.Nodes) != 3 {
+		t.Fatalf("nodes: %d", len(s.D.Nodes))
+	}
+	a, b := s.node("a"), s.node("b")
+	if a == nil || b == nil || a.KomariUUID == "" || !b.Pending || len(b.ClaimIPs) != 1 || a.Price != 5 {
+		t.Fatalf("legacy fields lost: %+v %+v", a, b)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := LoadStore(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := s2.node("b"); n == nil || n.KomariUUID != b.KomariUUID || !n.Pending || n.ClaimIPs[0] != "2001:db8::b" {
+		t.Fatalf("fields not preserved on save: %+v", n)
 	}
 }

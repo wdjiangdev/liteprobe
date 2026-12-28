@@ -469,7 +469,7 @@ var adminActions = map[string]string{
 	"/api/admin/node/delete": "node_delete", "/api/admin/nodes/batch": "node_batch", "/api/admin/group": "group_save",
 	"/api/admin/group/delete": "group_delete", "/api/admin/service": "service_save", "/api/admin/service/delete": "service_delete",
 	"/api/admin/pingtask": "ping_save", "/api/admin/pingtask/delete": "ping_delete", "/api/admin/alert/test": "alert_test",
-	"/api/admin/restore": "backup_restore", "/api/admin/backups": "backup_local", "/api/admin/komari/import": "komari_import",
+	"/api/admin/restore": "backup_restore", "/api/admin/backups": "backup_local",
 	"/api/admin/sessions/revoke": "session_revoke", "/api/admin/totp/enable": "totp_enable", "/api/admin/totp/disable": "totp_disable",
 	"/api/admin/share": "share_create", "/api/admin/share/delete": "share_delete", "/api/admin/data/cleanup": "data_cleanup",
 	"/api/admin/order": "order_save",

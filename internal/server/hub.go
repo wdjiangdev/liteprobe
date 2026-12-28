@@ -505,3 +505,27 @@ func (s *Server) conn(id string) *agentConn {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+// normIPs parses, canonicalises and de-duplicates public IP strings.
+func normIPs(list []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range list {
+		for _, p := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\t' || r == '，' }) {
+			p = strings.Trim(strings.TrimSpace(p), "[]")
+			if i := strings.IndexByte(p, '/'); i > 0 {
+				p = p[:i]
+			}
+			ip := net.ParseIP(p)
+			if ip == nil {
+				continue
+			}
+			k := ip.String()
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
