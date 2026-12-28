@@ -328,16 +328,20 @@ func MapKomari(nodes, clients []KomariNode, loc *time.Location, zeroFree bool) [
 }
 
 // findDup returns an existing node this item duplicates. Caller holds store lock.
-func (s *Store) findDup(it *ImportItem) (*Node, string) {
+func (s *Store) findDup(it *ImportItem) (*Node, string) { return findDupIn(s.D.Nodes, it) }
+
+// findDupIn checks one item against a node list. Matches are by komari uuid,
+// then a shared public IP, then the same name.
+func findDupIn(nodes []*Node, it *ImportItem) (*Node, string) {
 	if it.UUID != "" {
-		for _, n := range s.D.Nodes {
+		for _, n := range nodes {
 			if n.KomariUUID == it.UUID {
 				return n, "uuid"
 			}
 		}
 	}
 	if len(it.IPs) > 0 {
-		for _, n := range s.D.Nodes {
+		for _, n := range nodes {
 			for _, ip := range it.IPs {
 				if ip == n.Info.IPv4 || ip == n.Info.IPv6 || contains(n.ClaimIPs, ip) {
 					return n, "ip"
@@ -346,7 +350,7 @@ func (s *Store) findDup(it *ImportItem) (*Node, string) {
 		}
 	}
 	key := strings.ToLower(strings.TrimSpace(it.Name))
-	for _, n := range s.D.Nodes {
+	for _, n := range nodes {
 		if strings.ToLower(strings.TrimSpace(n.Name)) == key {
 			return n, "name"
 		}
@@ -525,13 +529,20 @@ func (s *Server) ImportItems(items []ImportItem, dup string) ImportResult {
 		return g.ID
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].Sort < items[j].Sort })
+	// Only nodes that existed before this import count as duplicates: two komari
+	// entries may share a public IPv4 (NAT boxes) and are still different machines.
+	existing := append([]*Node(nil), s.store.D.Nodes...)
+	seenUUID := map[string]bool{}
 	for i := range items {
 		it := &items[i]
-		if it.Skip || !sanitizeItem(it) {
+		if it.Skip || !sanitizeItem(it) || (it.UUID != "" && seenUUID[it.UUID]) {
 			res.Skipped++
 			continue
 		}
-		if n, _ := s.store.findDup(it); n != nil {
+		if it.UUID != "" {
+			seenUUID[it.UUID] = true
+		}
+		if n, _ := findDupIn(existing, it); n != nil {
 			if dup == "merge" {
 				applyItem(n, it, groupByName(it.Group))
 				res.Merged++

@@ -287,13 +287,29 @@ func (s *Store) claimPending(h proto.Hello, remote string) *Node {
 		log.Printf("node %s (%s) claimed by agent %s via %s", n.Name, n.ID, h.Hostname, how)
 		return n
 	}
+	// An address is only used when exactly one node lists it as a claim IP and
+	// no connected node already reports it. Addresses shared by several machines
+	// (NAT boxes behind one IPv4, or a sibling that was already claimed) are
+	// ambiguous and never claim anything; IPv6 is tried first since it is usually unique.
+	owners := map[string][]*Node{}
+	taken := map[string]bool{}
 	for _, n := range s.D.Nodes {
-		if !n.Pending {
-			continue
+		for _, ip := range normIPs(n.ClaimIPs) {
+			owners[ip] = append(owners[ip], n)
 		}
+		if !n.Pending {
+			for _, ip := range normIPs([]string{n.Info.IPv4, n.Info.IPv6}) {
+				taken[ip] = true
+			}
+		}
+	}
+	for _, v6 := range []bool{true, false} {
 		for _, ip := range mine {
-			if contains(n.ClaimIPs, ip) {
-				return claim(n, "IP")
+			if (net.ParseIP(ip).To4() == nil) != v6 || taken[ip] {
+				continue
+			}
+			if o := owners[ip]; len(o) == 1 && o[0].Pending {
+				return claim(o[0], "IP")
 			}
 		}
 	}
