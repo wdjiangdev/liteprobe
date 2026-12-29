@@ -1,6 +1,6 @@
 # 更新日志
 
-## v0.2.21 - 2026-12-29
+## v0.2.22 - 2026-12-29
 
 English: Third batch of the v0.2.16 code review, part 2 (server/agent robustness): agent WebSocket connections are capped and per-connection report/result/heartbeat rates limited; known-token auth no longer takes the global write lock; LastSeen only moves on reports so crash-looping agents still trigger offline alerts, and a stale report from a previous session no longer reads as online; password-verifying admin ops (change password, enable/disable TOTP) are rate-limited per IP; alert delivery retries instead of losing events on transient channel failure; agent Collector is mutex-guarded across overlapping sessions, all sends are connection-identity-checked, traceroutes are concurrency-capped, ICMP replies must come from the target (and carry our id on raw sockets), and self-update refuses non-newer versions. Self-update signature verification is not added: it needs a signing-key setup; the existing SHA-256 + trial/rollback remains, and the downgrade guard closes the loop-install path.
 
@@ -11,7 +11,7 @@ English: Third batch of the v0.2.16 code review, part 2 (server/agent robustness
 - **告警投递重试**（审查中危）：渠道瞬时故障时 30 秒、2 分钟后各重试一次，不再因状态已推进而永久丢失 firing 通知
 - **agent 侧健壮性**（审查中危）：Collector 加锁，跨 session 并发采集不再竞态；所有发送都做连接身份校验，旧会话的 trace/IP 上报不会写到新连接上；traceroute 并发上限 2；ICMP 回包必须来自目标本身（raw socket 还须带本进程 id），伪造回包刷不了延迟/丢包数；自更新拒绝非更新版本，防降级循环安装。签名校验未做：需要先建签名密钥体系，现保留 SHA-256 校验+trial 回滚，残余风险是主控被攻陷时可推送任意新版本二进制
 
-## v0.2.21 - 2026-12-29
+## v0.2.22 - 2026-12-29
 
 English: The table view now shows a node's public remark (after the spec line), and the tag area is wider so two tags fit next to the name instead of the second being clipped.
 

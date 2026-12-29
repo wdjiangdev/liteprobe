@@ -220,7 +220,7 @@ func TestBootstrapStaleMarker(t *testing.T) {
 	}
 }
 
-// v0.2.21: self-update downgrade guard.
+// v0.2.22: self-update downgrade guard.
 func TestVersionLessGuard(t *testing.T) {
 	if !versionLess("0.2.20", "v0.2.21") || versionLess("0.2.21", "0.2.21") ||
 		versionLess("0.2.21", "0.2.20") || versionLess("dev", "9.9.9") || versionLess("0.2.21", "dev") {

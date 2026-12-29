@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// v0.2.21 (review batch 3, robustness): password-verifying admin ops are
+// v0.2.22 (review batch 3, robustness): password-verifying admin ops are
 // rate-limited per IP like login.
 func TestSensitiveOpsRateLimited(t *testing.T) {
 	s := &Server{sens: newLoginLimiter()}
