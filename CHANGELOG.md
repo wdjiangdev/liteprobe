@@ -1,5 +1,21 @@
 # 更新日志
 
+## v0.2.10 - 2026-12-29
+
+English: Security fixes (trusted proxies for real client IPs, registration-token hardening, atomic login limit, data validation, open redirect and stored XSS fixes) and a per-node "Skip carrier latency" switch.
+
+- **安全：真实 IP 只信任反代**。新增 `--trusted-proxies`（环境变量 `LP_TRUSTED_PROXIES`，默认 `127.0.0.1,::1`，支持 IP/CIDR），只有来自这些地址的连接才读取 `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For`，否则一律用 TCP 对端地址，伪造请求头不能再绕过登录限速或伪造操作日志 IP；`install.sh server|upgrade-server` 支持同名参数，升级时不带则沿用原设置。反代在 Docker 里时请填该容器的 IP
+- **安全：注册令牌不再交出已有节点的 token**。全局/分组注册令牌只能新建节点或认领「待接入」节点；machine-id 与已接入节点相同的注册会被拒绝，已接入机器重装需用节点自己的安装命令（节点 token）或先在后台删除节点。已连接的 Agent（用节点 token）不受影响
+- **安全：登录限速原子化**。校验密码前先占用尝试名额（每 IP 10 分钟 5 次，含进行中的请求），并发请求不能同时绕过；失败记录定期清理并有上限；失败登录的操作日志按 IP 每 10 分钟合并为一条，另有全局每小时上限，超出部分汇总记录
+- **安全：数据校验**。启动加载 `data.json` 与导入备份时做结构校验：丢弃 null 条目，补全并去重节点/分组/服务/延迟任务/通知渠道的 ID，节点 token 与注册令牌去重，规范币种/周期/到期日/国家代码，畸形数据不再导致崩溃
+- **安全：密码长度**。超过 72 字节（bcrypt 上限）的密码直接拒绝并给出明确提示（后台改密、`server --password`、`passwd`），不再可能写入空哈希
+- **安全：开放重定向**。登录后的 `next` 跳转改用 `new URL()` 校验同源（`/\evil.example` 这类地址不再放行）；分享链接的服务端跳转也只会跳到本站路径
+- **安全：存储型 XSS**。币种只接受 3 位字母代码、计费周期只接受内置选项、到期日必须是有效日期、国家代码必须是 2 位字母；首页价格/剩余价值文本输出前转义
+- 修复：时区设置读写并发（data race），改为原子指针；节点等 ID 改为 64 位随机并检查冲突（旧 ID 保持不变）
+- 修复：Agent 握手时偶尔先收到配置再收到 welcome（另一台注册触发的全量下发抢先），现在 welcome 一定是第一条消息
+- **新功能：节点「不测三网」**（后台节点编辑 + 批量操作）。开启后服务端不再下发三网目标（Agent 停止探测），首页网格/表格三网显示「—」，节点页标注「不测三网」并隐藏三网图表，仪表盘三网最优/最差线路不再包含该节点；适合 WARP、家宽等延迟无意义的机器
+- Service Worker 缓存升至 v15；新增测试：可信反代与伪造请求头、注册令牌接管、并发登录限速与日志合并、畸形数据加载/导入、超长密码、重定向、文本白名单、时区并发（`go test -race`）、不测三网
+
 ## v0.2.9 - 2026-12-29
 
 English: Chinese / English UI switch, English notifications, and best lines per carrier on the admin dashboard.

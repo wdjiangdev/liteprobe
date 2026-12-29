@@ -188,6 +188,18 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		go s.lookupCountry(node.ID, geoIP)
 	}
 
+	if newToken != "" {
+		// persist the new/claimed node before the agent learns its token, so a
+		// registration is never lost and no write races past the handshake
+		if err := s.store.Save(); err != nil {
+			log.Printf("save after registration: %v", err)
+		}
+	}
+	// queue welcome + config before the connection becomes visible to
+	// pushConfigAll, so the welcome is always the first message
+	c.push(proto.TypeWelcome, proto.Welcome{NodeID: node.ID, NodeToken: newToken, Name: name})
+	c.push(proto.TypeConfig, s.agentConfig(node.ID))
+
 	s.mu.Lock()
 	rt := s.rt[node.ID]
 	if rt == nil {
@@ -201,16 +213,6 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	rt.connectedAt = time.Now().Unix()
 	s.mu.Unlock()
 	log.Printf("agent connected: %s (%s) v%s from %s", name, node.ID, hello.Version, remote)
-
-	if newToken != "" {
-		// persist the new/claimed node before the agent learns its token, so a
-		// registration is never lost and no write races past the handshake
-		if err := s.store.Save(); err != nil {
-			log.Printf("save after registration: %v", err)
-		}
-	}
-	c.push(proto.TypeWelcome, proto.Welcome{NodeID: node.ID, NodeToken: newToken, Name: name})
-	c.push(proto.TypeConfig, s.agentConfig(node.ID))
 	s.maybeUpdate(c, hello.Version)
 	if newToken != "" {
 		s.pushConfigAll() // a new node may be a ping-task target
