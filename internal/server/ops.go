@@ -191,19 +191,20 @@ func applyOrder[T any](items []T, id func(T) string, set func(T, int), sortOf fu
 	return n
 }
 
-// handleOrder saves the manual order: {"groups":[ids…],"nodes":[ids…]}.
+// handleOrder saves the manual order: {"groups":[ids…],"nodes":[ids…],"pings":[ids…]}.
 // Either list may be omitted. The homepage default order is groups by group
 // sort, then nodes by node sort.
 func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Groups []string `json:"groups"`
 		Nodes  []string `json:"nodes"`
+		Pings  []string `json:"pings"` // latency tasks; their list order is their display order
 	}
-	if err := decode(r, &req); err != nil || (req.Groups == nil && req.Nodes == nil) {
+	if err := decode(r, &req); err != nil || (req.Groups == nil && req.Nodes == nil && req.Pings == nil) {
 		httpErr(w, 400, "缺少排序数据")
 		return
 	}
-	if len(req.Groups) > 10000 || len(req.Nodes) > 100000 {
+	if len(req.Groups) > 10000 || len(req.Nodes) > 100000 || len(req.Pings) > 10000 {
 		httpErr(w, 400, "数据过多")
 		return
 	}
@@ -215,9 +216,42 @@ func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request) {
 	if req.Nodes != nil {
 		nn = applyOrder(s.store.D.Nodes, func(n *Node) string { return n.ID }, func(n *Node, i int) { n.Sort = i }, func(n *Node) int { return n.Sort }, req.Nodes)
 	}
+	np := 0
+	if req.Pings != nil {
+		s.store.D.PingTasks, np = reorderByID(s.store.D.PingTasks, func(p *PingTask) string { return p.ID }, req.Pings)
+	}
 	s.store.mu.Unlock()
 	s.store.Save()
-	writeJSON(w, map[string]any{"ok": true, "groups": ng, "nodes": nn})
+	writeJSON(w, map[string]any{"ok": true, "groups": ng, "nodes": nn, "pings": np})
+}
+
+// reorderByID returns items with the listed ids first, in the given order,
+// followed by the rest in their existing order, and how many were listed.
+func reorderByID[T any](items []T, id func(T) string, ids []string) ([]T, int) {
+	pos := map[string]int{}
+	for _, x := range ids {
+		if _, dup := pos[x]; !dup {
+			pos[x] = len(pos)
+		}
+	}
+	listed := make([]T, len(pos))
+	used := make([]bool, len(pos))
+	var rest []T
+	for _, it := range items {
+		if p, ok := pos[id(it)]; ok && !used[p] {
+			listed[p], used[p] = it, true
+		} else {
+			rest = append(rest, it)
+		}
+	}
+	out := make([]T, 0, len(items))
+	for p, it := range listed {
+		if used[p] {
+			out = append(out, it)
+		}
+	}
+	n := len(out)
+	return append(out, rest...), n
 }
 
 // ExportNode is one row of a node export (no agent token, no claim IPs).

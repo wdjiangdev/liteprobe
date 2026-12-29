@@ -554,7 +554,7 @@ func auditDetail(path string, body []byte) string {
 		sort.Strings(keys)
 		parts = append(parts, "keys="+strings.Join(keys, ","))
 	}
-	for _, k := range []string{"groups", "nodes"} {
+	for _, k := range []string{"groups", "nodes", "pings"} {
 		if l, ok := m[k].([]any); ok && path == "/api/admin/order" {
 			parts = append(parts, k+"="+strconv.Itoa(len(l)))
 		}

@@ -408,12 +408,16 @@ function pings() {
   const srcs = p => p.sources.map(s => `<a href="/node?id=${s}">${esc(nodeName(s))}</a>`).join(SEP) || '-';
   $('#pane').innerHTML = pageHead($t('延迟任务'), $t('节点互 ping 或测自定义目标；图表在执行节点的详情页。'), ['addPing', $t('+ 添加延迟任务')]) +
     rlist(D.ping_tasks || [], [
+      [$t('排序'), ordHTML, 'c-ord'],
       [$t('名称'), p => `<b>${esc(p.name)}</b>${p.public ? (' <span class="tag">' + $t('公开') + '</span>') : ''}`, 'c-name'],
       [$t('目标'), tgt, 'c-target'], [$t('方式'), how], [$t('执行节点'), srcs, 'c-wrap'],
     ], p => ({
-      title: `<b class="nm">${esc(p.name)}</b><span class="tag">${how(p)}</span>${p.public ? ('<span class="tag">' + $t('公开') + '</span>') : ''}`,
+      title: `<b class="nm">${esc(p.name)}</b><span class="tag">${how(p)}</span>${p.public ? ('<span class="tag">' + $t('公开') + '</span>') : ''}<span class="spacer"></span>${ordHTML(p)}`,
       sub: `<span>${$t('目标：{0}', [tgt(p)])}</span>`, body: `<div class="icard-sub"><span>${$t('执行：{0}', [srcs(p)])}</span></div>`,
-    }), p => `<button class="btn sm" data-edit="${p.id}">${$t('编辑')}</button><button class="btn sm danger" data-del="${p.id}">${$t('删除')}</button>`, $t('暂无延迟任务'));
+    }), p => `<button class="btn sm" data-edit="${p.id}">${$t('编辑')}</button><button class="btn sm danger" data-del="${p.id}">${$t('删除')}</button>`, $t('暂无延迟任务'), p => `data-oid="${p.id}"`);
+  // list order = display order on the homepage chips and the node page charts
+  bindOrder($('#pane'), (id, box) => saveOrder({ pings: $$(':scope > [data-oid]', box).map(e => e.dataset.oid) }));
+  $$('[data-mv]').forEach(b => b.onclick = () => { const ids = (D.ping_tasks || []).map(p => p.id); if (moveIn(ids, b.dataset.id, b.dataset.mv)) saveOrder({ pings: ids }); });
   const ed = p => dialog(p.id ? $t('编辑任务') : $t('添加任务'), formHTML(PING_FIELDS(), p), r => act('/api/admin/pingtask', readForm(r, PING_FIELDS(), { id: p.id })));
   $('#addPing').onclick = () => ed({ method: 'tcp', port: 22, interval: 30, sources: [] });
   $$('[data-edit]').forEach(b => b.onclick = () => ed(D.ping_tasks.find(p => p.id === b.dataset.edit)));
