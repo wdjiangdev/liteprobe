@@ -159,17 +159,22 @@ func (s *Server) customize(b []byte) []byte {
 }
 
 func replaceTitle(page, title string) string {
+	esc := html.EscapeString(title)
+	// Header brand text too, not just <title>: the page script only fixes it
+	// after /api/state loads, so a custom title flashed the default first.
+	page = strings.Replace(page, "<span>LiteProbe 探针</span>", "<span>"+esc+"</span>", 1)
+	page = strings.Replace(page, `<span id="site">LiteProbe</span>`, `<span id="site">`+esc+"</span>", 1)
 	i := strings.Index(page, "<title>")
 	j := strings.Index(page, "</title>")
 	if i < 0 || j < i {
 		return page
 	}
-	old := page[i+7 : j]
-	// node page keeps its own prefix; index gets the site title
-	if strings.Contains(old, " - ") {
+	// Only the index page's default title is the site title; the node page
+	// keeps its own <title> until the script sets "<node> - <site>".
+	if page[i+7:j] != "LiteProbe 探针" {
 		return page
 	}
-	return page[:i+7] + html.EscapeString(title) + page[j:]
+	return page[:i+7] + esc + page[j:]
 }
 
 // servePublic serves a public page with guard + customisation.

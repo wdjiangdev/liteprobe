@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.2.19 - 2026-12-29
+
+English: A custom site title no longer flashes the default "LiteProbe 探针" in the page header on refresh — the server now injects the custom title into the header brand text as well as the browser tab title.
+
+- **自定义站点标题不再闪现默认名**。此前服务端只把自定义标题写进浏览器标签 `<title>`，页头品牌文字仍是写死的「LiteProbe 探针」，要等页面脚本拉到 `/api/state` 才改过来，刷新时先闪一下默认名（无痕模式同样）。现在服务端下发首页/节点页时把页头品牌文字一并替换为自定义标题，首屏即正确；节点页的 `<title>` 保持「节点详情」不再被站点标题覆盖；Service Worker 缓存 v24
+
 ## v0.2.18 - 2026-12-29
 
 English: Second batch of fixes from the v0.2.16 code review (high-severity items 3, 4 and 5): a malformed history file in a backup is now rejected instead of crash-looping the server after import; agent handshakes racing node deletion or backup restore can no longer panic or leave zombie connections; and pending nodes can no longer be claimed with self-reported identity — claiming now requires the connection source IP to match, or --name plus the node's one-time claim code shown in the admin panel.
