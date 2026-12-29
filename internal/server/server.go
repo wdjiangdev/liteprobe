@@ -301,6 +301,9 @@ func (s *Server) evalAlerts(now time.Time) {
 				names[t.Key] = t.Name
 			}
 			for _, ns := range p.Nets {
+				if n.NoNets { // until the agent applies its new config it may still report old probes
+					break
+				}
 				avg := ns.Avg
 				if avg < 0 {
 					avg = 0

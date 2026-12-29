@@ -33,7 +33,7 @@ function renderInfo() {
   const hero = `<div class="hero-l">${flag(n.country)}<div class="hero-t"><h2 title="${esc(n.name)}">${esc(n.name)}</h2>
       <div class="hero-s"><span class="stxt ${on ? 'ok' : 'bad'}"><span class="sdot ${on ? '' : 'off'}"></span>${on ? $t('在线') : $t('离线')}</span>
       <span class="mono">${on ? $t('已运行 {0}', [fmtUptimeLong(r.uptime)]) : $t('最后在线 {0}', [fmtAgo(n.last_seen)])}</span>${tags ? `<span class="htags">${tags}</span>` : ''}</div></div></div>
-    <div class="hero-r">${on && (n.nets || []).length ? `<div class="hlat"><span>${$t('当前延迟')}</span><b class="mono">${n.nets.map(x => `${esc(x.name)} <i class="${x.ms < 0 ? 'bad' : latLvl(x.ms)}">${x.ms < 0 ? $t('超时') : Math.round(x.ms)}</i>`).join(' · ')}</b></div>` : ''}<div><span>${$t('最后上报')}</span><b class="mono">${n.last_seen ? new Date(n.last_seen * 1000).toLocaleString(LOCALE, { hour12: false }) : '-'}</b></div><div><span>Agent</span><b class="mono">v${esc(n.version || '-')}</b></div></div>`;
+    <div class="hero-r">${n.no_nets ? `<div class="hlat"><span>${$t('当前延迟')}</span><b class="muted">${$t('不测三网')}</b></div>` : ''}${on && (n.nets || []).length ? `<div class="hlat"><span>${$t('当前延迟')}</span><b class="mono">${n.nets.map(x => `${esc(x.name)} <i class="${x.ms < 0 ? 'bad' : latLvl(x.ms)}">${x.ms < 0 ? $t('超时') : Math.round(x.ms)}</i>`).join(' · ')}</b></div>` : ''}<div><span>${$t('最后上报')}</span><b class="mono">${n.last_seen ? new Date(n.last_seen * 1000).toLocaleString(LOCALE, { hour12: false }) : '-'}</b></div><div><span>Agent</span><b class="mono">v${esc(n.version || '-')}</b></div></div>`;
   const heroEl = $('#hero');
   heroEl.classList.toggle('offline', !on);
   if (heroEl._h !== hero) { heroEl.innerHTML = hero; heroEl._h = hero; }

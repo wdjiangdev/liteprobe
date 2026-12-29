@@ -144,6 +144,7 @@ function card(n) {
   <div class="ncb">
     <div class="mrows">${mrow('CPU', on ? r.cpu || 0 : null, n.cpu_cores ? $t('{0} 核', [n.cpu_cores]) : '', on)}${mrow($t('内存'), on ? mem : null, on ? BT(r.mem_total) : '', on)}${mrow($t('硬盘'), on ? disk : null, on ? BT(r.disk_total) : '', on)}${traffic}</div>
     <div class="kv2 udg">${['speed', 'period', 'total'].map(k => `<span>${NET_LABELS[k]}</span>${udHTML(n, k)}`).join('')}</div>
+    ${n.no_nets ? `<div class="hb"><div class="hbr" title="${$t('此节点不测三网延迟')}"><span>${$t('三网')}</span>${ticks([], false)}<b class="muted">—</b><i class="muted">${$t('不测')}</i></div></div>` : ''}
     ${(n.nets || []).length ? `<div class="hb">${n.nets.map(x => `<div class="hbr" title="${on ? esc(netTitle(x)) : $t('离线')}"><span>${esc(x.name)}</span>${ticks(x.spark, on)}<b class="${on ? latLvl(netMs(x) == null ? -1 : netMs(x)) : 'muted'}">${on ? msTxt(x) + (netMs(x) == null ? '' : '<small>ms</small>') : '–'}</b><i class="${on ? lossLvl(x.loss) : 'muted'}">${on && x.loss > 0 ? x.loss.toFixed(0) + '%' : ''}</i></div>`).join('')}</div>` : ''}
     ${pingChips(n)}
     ${tags || n.public_remark ? `<div class="ntags">${tags}${n.public_remark ? `<span class="remark" title="${esc(n.public_remark)}">${esc(n.public_remark)}</span>` : ''}</div>` : ''}
@@ -173,6 +174,7 @@ function latTd(n, nets) {
   const on = n.online;
   return `<td class="c-lat"><div class="lat3">${nets.map(nm => {
     const x = netOf(n, nm);
+    if (n.no_nets) return `<div class="l1" title="${$t('此节点不测三网延迟')}"><b class="muted">—</b><small>${esc(nm)}</small></div>`;
     if (!on || !x) return `<div class="l1"><b class="muted">–</b><small>${esc(nm)}</small></div>`;
     const ms = netMs(x), lv = ms == null ? (x.avg < 0 ? 'muted' : 'bad') : latLvl(ms);
     const loss = x.loss > 0 ? `<i class="${lossLvl(x.loss)}">${x.loss.toFixed(0)}%</i>` : '';

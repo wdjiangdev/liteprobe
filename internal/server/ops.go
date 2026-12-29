@@ -121,6 +121,10 @@ func (s *Server) handleNodeBatch(w http.ResponseWriter, r *http.Request) {
 			nd.AutoRenew = true
 		case "renew_off":
 			nd.AutoRenew = false
+		case "nonets_on":
+			nd.NoNets = true
+		case "nonets_off":
+			nd.NoNets = false
 		case "delete":
 			deleted = append(deleted, nd.ID)
 			continue
@@ -236,6 +240,7 @@ type ExportNode struct {
 	Version      string  `json:"version"`
 	Expire       string  `json:"expire"`
 	AutoRenew    bool    `json:"auto_renew"`
+	NoNets       bool    `json:"no_nets"`
 	Price        float64 `json:"price"`
 	Currency     string  `json:"currency"`
 	Cycle        string  `json:"cycle"`
@@ -260,7 +265,7 @@ func (s *Server) exportNodes(sel map[string]bool) []ExportNode {
 		}
 		out = append(out, ExportNode{Name: n.Name, Group: g, Country: firstNonEmpty(n.Country, n.Info.Country), Online: s.nodeOnline(n.ID),
 			Pending: n.Pending, Hidden: n.Hidden, Mute: n.Mute, OS: n.Info.OS, Arch: n.Info.Arch, IPv4: n.Info.IPv4, IPv6: n.Info.IPv6,
-			Version: n.Info.Version, Expire: n.Expire, AutoRenew: n.AutoRenew, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle,
+			Version: n.Info.Version, Expire: n.Expire, AutoRenew: n.AutoRenew, NoNets: n.NoNets, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle,
 			QuotaGB: n.QuotaGB, Labels: n.Labels, Tags: n.Tags, PublicRemark: n.PublicRemark, Remark: n.Remark})
 	}
 	return out
@@ -439,6 +444,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		v, ok := online[n.ID]
 		if !ok || !v.Online || v.Report == nil {
 			continue
+		}
+		if n.NoNets {
+			v.Nets = nil // not in the best / worst carrier line lists
 		}
 		on++
 		cpus = append(cpus, dashNode{ID: n.ID, Name: n.Name, Country: cc, Value: v.Report.CPU})

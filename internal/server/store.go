@@ -184,6 +184,9 @@ type Node struct {
 	OfflineGrace int `json:"offline_grace,omitempty"`
 	// AutoRenew advances Expire by one billing cycle once it has passed.
 	AutoRenew bool `json:"auto_renew,omitempty"`
+	// NoNets turns off the three-network (carrier) latency probes for this node
+	// (不测三网), e.g. behind WARP or home broadband where they mean nothing.
+	NoNets bool `json:"no_nets,omitempty"`
 }
 
 type Service struct {
@@ -382,7 +385,11 @@ func (s *Store) groupByRegToken(tok string) *Group {
 	return nil
 }
 
+// netsFor returns the three-network targets the node probes (none with NoNets).
 func (s *Store) netsFor(n *Node) []NetTarget {
+	if n.NoNets {
+		return nil
+	}
 	if len(n.NetsOverride) > 0 {
 		return n.NetsOverride
 	}

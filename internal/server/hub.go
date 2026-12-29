@@ -422,6 +422,11 @@ func (s *Store) claimPending(h proto.Hello, remote string) *Node {
 func (s *Server) onReport(id string, rep *proto.Report) {
 	now := time.Now()
 	ts := now.Unix()
+	s.store.mu.RLock()
+	if n := s.store.node(id); n != nil && n.NoNets {
+		rep.Nets = nil // carrier probes are off for this node: keep no stale values or history
+	}
+	s.store.mu.RUnlock()
 	s.mu.Lock()
 	rt := s.rt[id]
 	if rt == nil {

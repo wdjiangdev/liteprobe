@@ -413,3 +413,84 @@ func TestTimezoneChangeNoRace(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+// 不测三网: no carrier targets are sent to the agent, the public state carries
+// no carrier values, and the node is left out of the dashboard line lists.
+func TestNoNetsNode(t *testing.T) {
+	s, ts := newTestServer(t)
+	reg := s.store.D.Groups[0].RegToken
+	c, w := dialAgent(t, ts, proto.Hello{Token: reg, Hostname: "warp", MachineID: "m-warp", Version: "0.2.10"})
+	var cfg proto.AgentConfig
+	for i := 0; i < 5; i++ {
+		if env := readEnv(t, c); env.T == proto.TypeConfig {
+			json.Unmarshal(env.D, &cfg)
+			break
+		}
+	}
+	if len(cfg.Nets) == 0 {
+		t.Fatal("default config should carry carrier targets")
+	}
+	rep := &proto.Report{CPU: 1, Nets: []proto.NetStat{{Key: "ct", Ms: 30, Avg: 30}, {Key: "cu", Ms: 40, Avg: 40}}}
+	s.onReport(w.NodeID, rep)
+	if d := s.dashBest(t, ts); d == 0 {
+		t.Fatal("node should be in the best lines before the switch")
+	}
+	adm, _, _ := login(t, ts, "x", "secret-pass", "")
+	if st, _ := adm.do("POST", "/api/admin/nodes/batch", map[string]any{"ids": []string{w.NodeID}, "op": "nonets_on"}); st != 200 {
+		t.Fatal("batch nonets_on")
+	}
+	// live push: the next config has no carrier targets
+	got := false // earlier configs (registration push) may still be queued
+	for i := 0; i < 6 && !got; i++ {
+		if env := readEnv(t, c); env.T == proto.TypeConfig {
+			var c2 proto.AgentConfig
+			json.Unmarshal(env.D, &c2)
+			got = len(c2.Nets) == 0
+		}
+	}
+	if !got {
+		t.Fatal("no config without carrier targets pushed")
+	}
+	if cfg := s.agentConfig(w.NodeID); len(cfg.Nets) != 0 {
+		t.Fatal("agentConfig still has carrier targets")
+	}
+	s.onReport(w.NodeID, &proto.Report{CPU: 1, Nets: []proto.NetStat{{Key: "ct", Ms: 30, Avg: 30}}})
+	for _, v := range s.publicState(false).Nodes {
+		if v.ID == w.NodeID && (!v.NoNets || len(v.Nets) != 0) {
+			t.Fatalf("public view: %+v", v)
+		}
+	}
+	if d := s.dashBest(t, ts); d != 0 {
+		t.Fatalf("node still in best lines: %d", d)
+	}
+	// the node edit form switch round-trips and other fields stay
+	s.store.mu.Lock()
+	n := s.store.node(w.NodeID)
+	n.Price, n.Currency = 5, "USD"
+	s.store.mu.Unlock()
+	if st, _ := adm.do("POST", "/api/admin/nodes/batch", map[string]any{"ids": []string{w.NodeID}, "op": "nonets_off"}); st != 200 || n.NoNets || n.Price != 5 {
+		t.Fatal("batch nonets_off")
+	}
+	adm.do("POST", "/api/admin/node", map[string]any{"id": w.NodeID, "name": n.Name, "no_nets": true, "price": 5, "currency": "USD"})
+	if !n.NoNets {
+		t.Fatal("node save no_nets")
+	}
+}
+
+// dashBest counts entries of the dashboard best/worst lists.
+func (s *Server) dashBest(t *testing.T, ts *httptest.Server) int {
+	adm, _, _ := login(t, ts, "x", "secret-pass", "")
+	_, m := adm.do("GET", "/api/admin/dashboard", nil)
+	n := 0
+	if best, ok := m["best"].([]any); ok {
+		for _, b := range best {
+			if l, ok := b.(map[string]any)["nodes"].([]any); ok {
+				n += len(l)
+			}
+		}
+	}
+	if nets, ok := m["nets"].([]any); ok {
+		n += len(nets)
+	}
+	return n
+}

@@ -253,6 +253,7 @@ type NodeView struct {
 	Labels       string        `json:"labels,omitempty"`
 	Tags         []TagView     `json:"tags,omitempty"`
 	PublicRemark string        `json:"public_remark,omitempty"`
+	NoNets       bool          `json:"no_nets,omitempty"` // three-network latency not measured (不测三网)
 }
 
 // TagView is one public homepage tag; Color is a palette name (see tagColors).
@@ -341,7 +342,7 @@ func (s *Server) publicState(admin bool) State {
 			TrafficQuota: uint64(n.QuotaGB * (1 << 30)), TrafficMode: firstNonEmpty(n.Mode, "sum"),
 			TrafficReset: NextReset(now.In(s.tz()), n.ResetDay).Unix(),
 			Expire:       n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels,
-			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark}
+			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark, NoNets: n.NoNets}
 		if d := s.daysLeft(n.Expire, now); d != -9999 {
 			v.DaysLeft = &d
 			if rv, ok := RemainValue(n.Price, n.Cycle, d); ok {
@@ -757,6 +758,7 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 	n.Tags, n.PublicRemark, n.Remark = req.Tags, req.PublicRemark, req.Remark
 	normNodeText(n) // whitelist currency / cycle / date / country, clip free text
 	n.AutoRenew = req.AutoRenew
+	n.NoNets = req.NoNets
 	if req.OfflineGrace >= 0 && req.OfflineGrace <= 86400 {
 		n.OfflineGrace = req.OfflineGrace
 	}

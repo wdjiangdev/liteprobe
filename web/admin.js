@@ -121,7 +121,8 @@ function nodeTags(n) {
   if (n.mute) t += ('<span class="tag warn">' + $t('静音') + '</span>');
   if (n.no_update) t += ('<span class="tag">' + $t('禁止更新') + '</span>');
   if (n.auto_renew) t += ('<span class="tag ok-t" title="' + $t('到期后按计费周期自动顺延') + '">' + $t('自动续费') + '</span>');
-  if (n.nets_override && n.nets_override.length) t += ('<span class="tag">' + $t('自定义三网') + '</span>');
+  if (n.no_nets) t += ('<span class="tag">' + $t('不测三网') + '</span>');
+  else if (n.nets_override && n.nets_override.length) t += ('<span class="tag">' + $t('自定义三网') + '</span>');
   if (n.tags) t += n.tags.split(/[;；,，\n]/).map(x => x.trim()).filter(Boolean).map(x => { const m = x.match(/^(.*?)\s*<([a-z]+)>$/i); return m ? tagHTML(m[1], m[2].toLowerCase()) : tagHTML(x, 'indigo'); }).join('');
   if (n.remark) t += `<span class="tag" title="${esc(n.remark)}">${$t('📝 私有备注')}</span>`;
   if (n.expire) {
@@ -293,6 +294,7 @@ const NODE_FIELDS = () => [
   ['mode', $t('流量计量'), 'select', [['sum', $t('入+出')], ['max', $t('取大')], ['out', $t('仅出站')], ['in', $t('仅入站')]]],
   ['offline_grace', $t('离线告警宽限（秒，0 = 按通知规则）'), 'number'],
   ['hidden', $t('隐藏（仅登录可见）'), 'check'], ['mute', $t('告警静音'), 'check'], ['no_update', $t('禁止自动更新'), 'check'], ['auto_renew', $t('自动续费（到期后按计费周期顺延到期日）'), 'check'],
+  ['no_nets', $t('不测三网（WARP、家宽等延迟没有意义的机器：不再探测，首页显示 —，不进仪表盘线路排行）'), 'check'],
 ];
 // three-network targets editor: one row per line, stacks into a small card on phones
 function netRows(list) {
@@ -541,7 +543,7 @@ function batchBar() {
   return `<div class="batchbar card" id="batchBar"><label class="chk"><input type="checkbox" id="selAll"><span>${$t('全选')}</span></label><b class="num" id="selN"></b>
     <div class="bb-acts" id="bbActs"><select id="bbGroup" aria-label="${$t('移动到分组')}"><option value="">${$t('移动到分组…')}</option>${D.groups.map(g => `<option value="${esc(g.id)}">${esc(grpName(g.name))}</option>`).join('')}</select>
     <button class="btn sm" data-op="hide">${$t('隐藏')}</button><button class="btn sm" data-op="unhide">${$t('取消隐藏')}</button><button class="btn sm" data-op="mute">${$t('静音')}</button><button class="btn sm" data-op="unmute">${$t('取消静音')}</button>
-    <button class="btn sm" data-op="renew_on">${$t('开启自动续费')}</button><button class="btn sm" data-op="renew_off">${$t('关闭自动续费')}</button><button class="btn sm" data-op="export">${$t('导出 CSV')}</button><button class="btn sm danger" data-op="delete">${$t('删除')}</button>
+    <button class="btn sm" data-op="renew_on">${$t('开启自动续费')}</button><button class="btn sm" data-op="renew_off">${$t('关闭自动续费')}</button><button class="btn sm" data-op="nonets_on">${$t('不测三网')}</button><button class="btn sm" data-op="nonets_off">${$t('恢复测三网')}</button><button class="btn sm" data-op="export">${$t('导出 CSV')}</button><button class="btn sm danger" data-op="delete">${$t('删除')}</button>
     <button class="btn sm ghost" id="bbClear">${$t('取消选择')}</button></div></div>`;
 }
 function syncSel() {
@@ -553,7 +555,7 @@ function syncSel() {
   $('#selAll').indeterminate = SEL.size > 0 && !$('#selAll').checked;
 }
 const CSV_COLS = [['name', $t('名称')], ['group', $t('分组')], ['country', $t('国家')], ['online', $t('在线')], ['pending', $t('待接入')], ['hidden', $t('隐藏')], ['mute', $t('静音')], ['os', $t('系统')], ['arch', $t('架构')],
-  ['ipv4', 'IPv4'], ['ipv6', 'IPv6'], ['version', $t('Agent 版本')], ['expire', $t('到期')], ['auto_renew', $t('自动续费')], ['price', $t('价格')], ['currency', $t('币种')], ['cycle', $t('周期')], ['quota_gb', $t('流量配额GB')],
+  ['ipv4', 'IPv4'], ['ipv6', 'IPv6'], ['version', $t('Agent 版本')], ['expire', $t('到期')], ['auto_renew', $t('自动续费')], ['no_nets', $t('不测三网')], ['price', $t('价格')], ['currency', $t('币种')], ['cycle', $t('周期')], ['quota_gb', $t('流量配额GB')],
   ['labels', $t('配置')], ['tags', $t('标签')], ['public_remark', $t('公开备注')], ['remark', $t('私有备注')]];
 function toCSV(rows) {
   const cell = v => { v = typeof v === 'boolean' ? (v ? $t('是') : $t('否')) : String(v ?? ''); return /[",\n\r]/.test(v) || /^[=+\-@]/.test(v) ? '"' + v.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"' : v; };
