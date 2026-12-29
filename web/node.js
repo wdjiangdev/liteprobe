@@ -37,13 +37,13 @@ function renderInfo() {
   const heroEl = $('#hero');
   heroEl.classList.toggle('offline', !on);
   if (heroEl._h !== hero) { heroEl.innerHTML = hero; heroEl._h = hero; }
-  const q = n.traffic_quota ? pct(n.traffic_used, n.traffic_quota) : null;
+  const q = n.traffic_quota ? rawPct(n.traffic_used, n.traffic_quota) : null;
   $('#stats').innerHTML = !on ? '' : [
     tile('CPU', `${(r.cpu || 0).toFixed(1)}<small>%</small>`, `${$t('{0} 核', [n.cpu_cores || '-'])}`, r.cpu || 0),
     tile($t('内存'), `${mem.toFixed(1)}<small>%</small>`, `${B(r.mem_used)} / ${B(r.mem_total)}`, mem),
     tile($t('磁盘'), `${disk.toFixed(1)}<small>%</small>`, `${B(r.disk_used)} / ${B(r.disk_total)}`, disk),
     tile(NET_LABELS.speed, `<span class="sp-up">↑ ${fmtRate(netUD(n, 'speed')[0])}</span>`, `<span class="sp-down">↓ ${fmtRate(netUD(n, 'speed')[1])}</span>`),
-    tile(NET_LABELS.period, udHTML(n, 'period'), q != null ? `${$t('配额 {0} · {1}%', [B(n.traffic_quota, 0), q.toFixed(1)])}` : $t('不限量'), q),
+    tile(NET_LABELS.period, udHTML(n, 'period'), q != null ? `${$t('配额 {0} · {1}%', [B(n.traffic_quota, 0), q.toFixed(1)]) + overTxt(n.traffic_used, n.traffic_quota)}` : $t('不限量'), q),
     tile($t('负载'), `${(+r.load1 || 0).toFixed(2)}`, `${$t('{0} · {1}（5/15 分）', [(+r.load5 || 0).toFixed(2), (+r.load15 || 0).toFixed(2)])}`),
   ].join('');
   const reset = new Date(n.traffic_reset * 1000);

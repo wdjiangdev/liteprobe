@@ -30,7 +30,7 @@ function fmtDur(s, short) {
   return d ? `${$t('{0} 天 {1} 小时', [d, h])}` : h ? `${$t('{0} 小时 {1} 分', [h, m])}` : `${$t('{0} 分', [m])}`;
 }
 const specLine = n => [n.virt, n.arch, n.cpu_cores ? $t('{0} 核', [n.cpu_cores]) : ''].filter(Boolean).map(esc).join(' · ');
-function quotaPct(n) { return n.traffic_quota ? pct(n.traffic_used, n.traffic_quota) : null; }
+function quotaPct(n) { return n.traffic_quota ? rawPct(n.traffic_used, n.traffic_quota) : null; }
 const remainStr = n => n.remain_value > 0 ? $t('剩余 {0}', [moneyStr(n, n.remain_value)]) : ''; // 已到期/过期不显示 0
 // 容量：去掉多余的 0（500 GB、1 TB、1.5 TB）
 const BT = b => B(b, 2).replace(/\.0+ /, ' ').replace(/(\.\d*[1-9])0+ /, '$1 ');
@@ -200,8 +200,8 @@ function table(nodes) {
     ${resTd('c-cpu', r.cpu || 0, load, on, $t('负载 1/5/15 分钟'))}${resTd('c-mem', mem, B(r.mem_used), on, `${B(r.mem_used)} / ${B(r.mem_total)}`)}${resTd('c-disk', disk, B(r.disk_used), on, `${B(r.disk_used)} / ${B(r.disk_total)}`)}
     <td class="c-sp"><div class="c2 sp">${udHTML(n, 'speed')}</div></td>
     ${nets.length ? latTd(n, nets) : ''}
-    <td class="c-traf" title="${$t('{0}{1} 重置', [q != null ? `${$t('配额 {0} / {1}（{2}%），', [B(n.traffic_used), BT(n.traffic_quota), q.toFixed(1)])}` : $t('不限量，'), new Date(n.traffic_reset * 1000).toLocaleDateString(LOCALE)])}">${q != null
-      ? `<div class="c2 tq"><b>${q.toFixed(0)}%</b>${bar(q)}${udHTML(n, 'period')}</div>`
+    <td class="c-traf" title="${$t('{0}{1} 重置', [q != null ? `${$t('配额 {0} / {1}（{2}%{3}），', [B(n.traffic_used), BT(n.traffic_quota), q.toFixed(1), overTxt(n.traffic_used, n.traffic_quota)])}` : $t('不限量，'), new Date(n.traffic_reset * 1000).toLocaleDateString(LOCALE)])}">${q != null
+      ? `<div class="c2 tq"><b class="${q > 100 ? 'bad' : ''}">${q.toFixed(0)}%</b>${bar(q)}${udHTML(n, 'period')}</div>`
       : `<div class="c2 sp">${udHTML(n, 'period')}</div>`}</td>
     <td class="c-price">${price || e.t ? `<div class="c2 pr"><span>${price || dash}</span><small>${[esc(remainStr(n)), e.t ? `<span class="${e.c}">${e.t}</span>` : ''].filter(Boolean).join(' · ')}</small></div>` : dash}</td>
     <td class="c-tot"><div class="c2 sp">${udHTML(n, 'total')}</div></td></tr>`;

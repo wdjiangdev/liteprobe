@@ -116,6 +116,10 @@ function osIcon(os, size = 18) {
 const TAG_COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'indigo', 'purple', 'pink', 'gray'];
 const tagHTML = (text, color, title) => `<span class="ptag ${TAG_COLORS.includes(color) ? 'c-' + color : ''}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
 const pct = (u, t) => t ? Math.min(100, u * 100 / t) : 0;
+// Uncapped share, for traffic quotas that can be exceeded.
+const rawPct = (u, t) => t ? u * 100 / t : 0;
+// " · over X" suffix when a quota is exceeded.
+const overTxt = (u, t) => t && u > t ? $t('，超出 {0}', [B(u - t)]) : '';
 const lvl = (v, a, b) => v < a ? 'ok' : v < b ? 'warn' : 'bad';
 const latLvl = ms => ms < 0 ? 'bad' : lvl(ms, 100, 200);
 const lossLvl = l => lvl(l, 5, 20);

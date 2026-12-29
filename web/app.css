@@ -734,3 +734,4 @@ html[lang] .kv2.udg{grid-template-columns:max-content minmax(0,1fr) minmax(0,1fr
 .kv2.udg>.udl{max-width:9em;overflow:hidden;text-overflow:ellipsis;line-height:1.25}
 .udl small{font-size:inherit}.udl small::before{content:'('}.udl small::after{content:')'}
 html[lang=en] .udl small{display:block;font-size:10px;opacity:.8}html[lang=en] .udl small::before,html[lang=en] .udl small::after{content:none}
+.tq b.bad{color:var(--bad)}

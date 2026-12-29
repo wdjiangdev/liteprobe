@@ -12,7 +12,9 @@ async function act(path, body, msg = $t('已保存')) {
 }
 function copy(text) {
   (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast($t('已复制')), () => {
-    const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast($t('已复制'));
+    const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (e) { }
+    ta.remove(); toast(ok ? $t('已复制') : $t('复制失败，请手动选择复制'));
   });
 }
 
@@ -41,8 +43,19 @@ function readForm(root, fields, base = {}) {
 }
 function dialog(title, html, onOk, okText = $t('保存')) {
   $('#dlgTitle').textContent = title; $('#dlgBody').innerHTML = html; $('#dlgOk').textContent = okText;
-  const d = $('#dlg');
-  d.onclose = async () => { if (d.returnValue === 'ok') await onOk($('#dlgBody')); };
+  const d = $('#dlg'), f = $('#dlgForm'), ok = $('#dlgOk');
+  d.onclose = null;
+  // OK runs onOk with the dialog still open; it closes only when onOk did not
+  // return false, so a failed save keeps what was typed.
+  f.onsubmit = async e => {
+    if (!e.submitter || e.submitter.value !== 'ok') return;
+    e.preventDefault();
+    if (ok.disabled) return;
+    ok.disabled = true;
+    let r;
+    try { r = await onOk($('#dlgBody')); } catch (err) { toast($t('失败：') + err.message); r = false; } finally { ok.disabled = false; }
+    if (r !== false) d.close('ok');
+  };
   d.returnValue = ''; d.showModal(); $('#dlgBody').scrollTop = 0;
 }
 // page header: title, description, primary action
@@ -322,7 +335,7 @@ function editNode(n) {
       if (n.pending) o.claim_ips = readForm(root, claimF).claim_ips_text.split(/[\s,，;；]+/).filter(Boolean);
       o.nets_override = $('#ovChk', root).checked ? readNets($('#ovBox', root)) : [];
       if ($('#resetTraffic', root) && $('#resetTraffic', root).checked) o.traffic = { period_start: -1 };
-      await act('/api/admin/node', o);
+      return act('/api/admin/node', o);
     });
   $('#ovChk').onchange = e => $('#ovBox').hidden = !e.target.checked;
 }
@@ -677,7 +690,7 @@ function readAlert() {
   });
   return a;
 }
-async function saveAlert(msg) { await act('/api/admin/settings', { alert: readAlert() }, msg); }
+async function saveAlert(msg) { return act('/api/admin/settings', { alert: readAlert() }, msg); }
 function chanFields(type) { return [['name', $t('名称')], ...(CH_TYPES[type] || [, []])[1]]; }
 function editChan(c) {
   c = { ...c };
@@ -687,8 +700,11 @@ function editChan(c) {
   dialog(c.id ? $t('编辑渠道') : $t('添加渠道'), body(), async root => {
     const o = { ...c, ...readForm(root, chanFields(c.type)), type: c.type, enabled: $('[name=enabled]', root).checked };
     if (!o.name) o.name = CH_TYPES[o.type][0];
-    if (c.id) AL.channels = AL.channels.map(x => x.id === c.id ? o : x); else AL.channels.push(o);
-    await saveAlert($t('渠道已保存'));
+    const prev = AL.channels;
+    AL.channels = c.id ? AL.channels.map(x => x.id === c.id ? o : x) : [...AL.channels, o];
+    const okd = await saveAlert($t('渠道已保存'));
+    if (!okd) AL.channels = prev;
+    return okd;
   });
   const bind = () => {
     $('#chType').onchange = e => { Object.assign(c, readForm($('#dlgBody'), chanFields(c.type))); c.type = e.target.value; $('#chF').innerHTML = formHTML(chanFields(c.type), c); };
@@ -730,7 +746,7 @@ function site() {
     try {
       const r = await api('/api/admin/share', { name: $('[name=name]', root).value.trim(), hours: +$('[name=hours]', root).value });
       copy(r.url); await load();
-    } catch (e) { toast($t('失败：') + e.message); }
+    } catch (e) { toast($t('失败：') + e.message); return false; }
   }, $t('创建并复制'));
 }
 
@@ -770,7 +786,7 @@ async function loadSessions() {
   box.innerHTML = `<div class="sess">${(r.sessions || []).map(s => `<div class="ses ${s.current ? 'cur' : ''}"><div class="ses-h"><b>${esc(uaShort(s.ua))}</b>${s.current ? ('<span class="tag ok-t">' + $t('本设备') + '</span>') : ''}<span class="muted num">${esc(s.ip || '-')}</span></div>
     <div class="ses-m muted"><span>${$t('登录 {0}', [tmFull(s.created)])}</span><span>${$t('最近活动 {0}', [fmtAgo(s.last_seen)])}</span></div><div class="ses-ua muted" title="${esc(s.ua)}">${esc(s.ua || '')}</div>
     ${s.current ? '' : `<button class="btn sm danger" data-revoke="${esc(s.id)}">${$t('撤销')}</button>`}</div>`).join('')}</div>`;
-  $$('[data-revoke]').forEach(b => b.onclick = async () => { await api('/api/admin/sessions/revoke', { id: b.dataset.revoke }).catch(e => toast($t('失败：') + e.message)); toast($t('已撤销')); loadSessions(); });
+  $$('[data-revoke]').forEach(b => b.onclick = async () => { try { await api('/api/admin/sessions/revoke', { id: b.dataset.revoke }); toast($t('已撤销')); loadSessions(); } catch (e) { toast($t('失败：') + e.message); } });
 }
 async function totpSetup() {
   let r; try { r = await api('/api/admin/totp/setup', {}); } catch (e) { toast($t('失败：') + e.message); return; }
