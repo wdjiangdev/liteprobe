@@ -418,12 +418,23 @@ func (a *Agent) reportLoop(ctx context.Context, conn *websocket.Conn) {
 		}
 		a.mu.Unlock()
 		if err := a.sendOn(conn, proto.TypeReport, rep); err != nil {
-			return // results stay queued for the next session
+			a.failSession(conn, err) // results stay queued for the next session
+			return
 		}
 		if err := a.flushResults(conn); err != nil {
+			a.failSession(conn, err)
 			return
 		}
 	}
+}
+
+// failSession tears the session down after a write failure. Returning
+// silently would leave the read side believing it is still connected:
+// reporting stops forever and the agent never reconnects. Closing conn
+// makes the session read loop error out into the reconnect backoff.
+func (a *Agent) failSession(conn *websocket.Conn, err error) {
+	log.Printf("report write failed: %v; reconnecting", err)
+	conn.Close()
 }
 
 func round(v float64) float64 { return float64(int64(v*10)) / 10 }
