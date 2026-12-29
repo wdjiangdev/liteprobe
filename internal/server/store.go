@@ -216,6 +216,7 @@ type PingTask struct {
 	Method     string   `json:"method"`
 	Interval   int      `json:"interval"`
 	Public     bool     `json:"public"`
+	Dash       bool     `json:"dash,omitempty"` // also ranked on the admin dashboard's line card (off by default)
 }
 
 type Data struct {

@@ -493,6 +493,12 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// latency tasks opted in to the dashboard: extra tabs after the carriers
+	dashTasks := s.dashTaskCandsLocked(online, now)
+	for _, dt := range dashTasks {
+		order = append(order, NetTarget{Key: dt.key, Name: dt.name})
+		cands = append(cands, dt.cands...)
+	}
 	s.store.mu.RUnlock()
 	top := func(l []dashNode, k int) []dashNode {
 		sort.Slice(l, func(i, j int) bool { return l[i].Value > l[j].Value })
@@ -529,7 +535,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := json.Marshal(map[string]any{"ok": true, "total": total, "online": on, "offline": total - on, "pending": pend, "hidden": hidden,
 		"expiring": expiring, "traffic_in": in24, "traffic_out": out24, "traffic_top": top(traffic, 5),
-		"cpu_top": top(cpus, 5), "mem_top": top(mems, 5), "nets": netOut, "best": BestLines(cands, order, 5, maxLoss), "best_max_loss": maxLoss, "events": events})
+		"cpu_top": top(cpus, 5), "mem_top": top(mems, 5), "nets": netOut, "best": BestLines(cands, order, 5, maxLoss), "worst": WorstLines(cands, order, 5), "best_max_loss": maxLoss, "events": events})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Write(b)
 }
@@ -620,6 +626,154 @@ func BestLines(cands []dashNet, order []NetTarget, k int, maxLoss float64) []Bes
 				break
 			}
 			add(x, true)
+		}
+		out = append(out, bl)
+	}
+	return out
+}
+
+type dashTask struct {
+	key, name string
+	cands     []dashNet
+}
+
+// dashTaskWindow is how far back a task's average latency is taken from
+// history: about the 100 probes its loss figure covers, 10 to 60 minutes.
+func dashTaskWindow(interval int) time.Duration {
+	w := time.Duration(interval*100) * time.Second
+	if w < 10*time.Minute {
+		w = 10 * time.Minute
+	}
+	if w > time.Hour {
+		w = time.Hour
+	}
+	return w
+}
+
+// pingStale reports whether a ping task result is too old to rank: no result
+// for 3 intervals plus a minute.
+func pingStale(pt *PingTask, r *taskRes, now time.Time) bool {
+	iv := pt.Interval
+	if iv < 5 {
+		iv = 30
+	}
+	at := r.RecvAt
+	if at == 0 {
+		at = r.At
+	}
+	return now.Unix()-at > int64(3*iv+60)
+}
+
+// dashTaskCandsLocked returns, for each latency task with Dash on (in task
+// order), one candidate per source node that is online, not pending and has a
+// fresh result: loss is the agent's window loss, latency the average of the
+// task's successful probes over dashTaskWindow (the last probe when history
+// has none yet, -1 when they all timed out). The carrier-only "no nets" node
+// flag does not apply here. Caller holds the store read lock.
+func (s *Server) dashTaskCandsLocked(online map[string]NodeView, now time.Time) []dashTask {
+	nodes := map[string]*Node{}
+	for _, n := range s.store.D.Nodes {
+		nodes[n.ID] = n
+	}
+	var out []dashTask
+	for _, pt := range s.store.D.PingTasks {
+		if !pt.Dash {
+			continue
+		}
+		dt := dashTask{key: "p:" + pt.ID, name: pt.Name}
+		type pick struct {
+			n *Node
+			r taskRes
+		}
+		var picks []pick
+		s.mu.Lock()
+		for _, src := range pt.Sources {
+			n := nodes[src]
+			if n == nil || n.Pending {
+				continue
+			}
+			if v, ok := online[src]; !ok || !v.Online {
+				continue
+			}
+			r := s.pingRes[pt.ID][src]
+			if r == nil || pingStale(pt, r, now) {
+				continue
+			}
+			picks = append(picks, pick{n, *r})
+		}
+		s.mu.Unlock()
+		from := now.Add(-dashTaskWindow(pt.Interval)).Unix()
+		for _, p := range picks {
+			var sum float64
+			var cnt int
+			for _, pt2 := range s.hist.Query("p:"+pt.ID+":"+p.n.ID+":ms", from, now.Unix()) {
+				if v := float64(pt2.V); !math.IsNaN(v) && v >= 0 {
+					sum += v
+					cnt++
+				}
+			}
+			avg := -1.0
+			if cnt > 0 {
+				avg = math.Round(sum/float64(cnt)*10) / 10
+			} else if p.r.OK && p.r.Ms >= 0 {
+				avg = p.r.Ms
+			}
+			cc := firstNonEmpty(p.n.Country, p.n.Info.Country)
+			dt.cands = append(dt.cands, dashNet{p.n.ID, p.n.Name, cc, dt.key, pt.Name, avg, p.r.Loss})
+		}
+		out = append(out, dt)
+	}
+	return out
+}
+
+// WorstLines returns, per line in the same order as BestLines, up to k nodes
+// with the highest loss, then the highest latency (timeouts count as worst).
+func WorstLines(cands []dashNet, order []NetTarget, k int) []BestLine {
+	by := map[string][]dashNet{}
+	var keys []string
+	names := map[string]string{}
+	configured := map[string]bool{}
+	for _, t := range order {
+		configured[t.Key] = true
+		if _, ok := names[t.Key]; !ok {
+			names[t.Key] = t.Name
+			keys = append(keys, t.Key)
+		}
+	}
+	for _, c := range cands {
+		if c.Avg < 0 && c.Loss <= 0 {
+			continue
+		}
+		if _, ok := names[c.Key]; !ok {
+			names[c.Key] = c.Line
+			keys = append(keys, c.Key)
+		}
+		by[c.Key] = append(by[c.Key], c)
+	}
+	lat := func(x dashNet) float64 {
+		if x.Avg < 0 {
+			return math.MaxFloat64
+		}
+		return x.Avg
+	}
+	out := []BestLine{}
+	for _, key := range keys {
+		l := by[key]
+		if len(l) == 0 && !configured[key] {
+			continue
+		}
+		sort.SliceStable(l, func(i, j int) bool {
+			if l[i].Loss != l[j].Loss {
+				return l[i].Loss > l[j].Loss
+			}
+			return lat(l[i]) > lat(l[j])
+		})
+		bl := BestLine{Key: key, Line: names[key], Nodes: []map[string]any{}}
+		for _, x := range l {
+			if len(bl.Nodes) >= k {
+				break
+			}
+			bl.Nodes = append(bl.Nodes, map[string]any{"id": x.ID, "name": x.Name, "country": x.Country, "avg": x.Avg, "loss": x.Loss})
 		}
 		out = append(out, bl)
 	}

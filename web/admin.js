@@ -401,7 +401,7 @@ function services() {
 // ---- ping tasks ----
 const PING_FIELDS = () => [['name', $t('名称')], ['target_node', $t('目标节点（选节点则用其公网 IP）'), 'select', [['', $t('— 自定义主机 —')], ...D.nodes.map(n => [n.id, n.name])]],
   ['host', $t('自定义主机（域名或 IP）')], ['port', $t('TCP 端口'), 'number'], ['method', $t('方式'), 'select', [['tcp', 'TCP'], ['icmp', 'ICMP']]],
-  ['interval', $t('间隔(秒)'), 'number'], ['public', $t('公开显示'), 'check'], ['sources', $t('执行节点'), 'checks', D.nodes.map(n => [n.id, n.name])]];
+  ['interval', $t('间隔(秒)'), 'number'], ['public', $t('公开显示'), 'check'], ['dash', $t('显示在仪表盘线路排行'), 'check'], ['sources', $t('执行节点'), 'checks', D.nodes.map(n => [n.id, n.name])]];
 function pings() {
   const tgt = p => p.target_node ? $t('节点 ') + esc(nodeName(p.target_node)) : `<code class="trunc" title="${esc(p.host)}">${esc(p.host)}</code>`;
   const how = p => `${p.method.toUpperCase()}${p.method === 'tcp' ? ':' + p.port : ''} / ${p.interval}s`;
@@ -409,17 +409,17 @@ function pings() {
   $('#pane').innerHTML = pageHead($t('延迟任务'), $t('节点互 ping 或测自定义目标；图表在执行节点的详情页。'), ['addPing', $t('+ 添加延迟任务')]) +
     rlist(D.ping_tasks || [], [
       [$t('排序'), ordHTML, 'c-ord'],
-      [$t('名称'), p => `<b>${esc(p.name)}</b>${p.public ? (' <span class="tag">' + $t('公开') + '</span>') : ''}`, 'c-name'],
+      [$t('名称'), p => `<b>${esc(p.name)}</b>${p.public ? (' <span class="tag">' + $t('公开') + '</span>') : ''}${p.dash ? (' <span class="tag ok-t" title="' + $t('显示在仪表盘线路排行') + '">' + $t('仪表盘') + '</span>') : ''}`, 'c-name'],
       [$t('目标'), tgt, 'c-target'], [$t('方式'), how], [$t('执行节点'), srcs, 'c-wrap'],
     ], p => ({
-      title: `<b class="nm">${esc(p.name)}</b><span class="tag">${how(p)}</span>${p.public ? ('<span class="tag">' + $t('公开') + '</span>') : ''}<span class="spacer"></span>${ordHTML(p)}`,
+      title: `<b class="nm">${esc(p.name)}</b><span class="tag">${how(p)}</span>${p.public ? ('<span class="tag">' + $t('公开') + '</span>') : ''}${p.dash ? ('<span class="tag ok-t" title="' + $t('显示在仪表盘线路排行') + '">' + $t('仪表盘') + '</span>') : ''}<span class="spacer"></span>${ordHTML(p)}`,
       sub: `<span>${$t('目标：{0}', [tgt(p)])}</span>`, body: `<div class="icard-sub"><span>${$t('执行：{0}', [srcs(p)])}</span></div>`,
     }), p => `<button class="btn sm" data-edit="${p.id}">${$t('编辑')}</button><button class="btn sm danger" data-del="${p.id}">${$t('删除')}</button>`, $t('暂无延迟任务'), p => `data-oid="${p.id}"`);
   // list order = display order on the homepage chips and the node page charts
   bindOrder($('#pane'), (id, box) => saveOrder({ pings: $$(':scope > [data-oid]', box).map(e => e.dataset.oid) }));
   $$('[data-mv]').forEach(b => b.onclick = () => { const ids = (D.ping_tasks || []).map(p => p.id); if (moveIn(ids, b.dataset.id, b.dataset.mv)) saveOrder({ pings: ids }); });
   const ed = p => dialog(p.id ? $t('编辑任务') : $t('添加任务'), formHTML(PING_FIELDS(), p), r => act('/api/admin/pingtask', readForm(r, PING_FIELDS(), { id: p.id })));
-  $('#addPing').onclick = () => ed({ method: 'tcp', port: 22, interval: 30, sources: [] });
+  $('#addPing').onclick = () => ed({ method: 'tcp', port: 22, interval: 30, sources: [], dash: false });
   $$('[data-edit]').forEach(b => b.onclick = () => ed(D.ping_tasks.find(p => p.id === b.dataset.edit)));
   $$('[data-del]').forEach(b => b.onclick = () => confirm($t('删除该任务？')) && act('/api/admin/pingtask/delete', { id: b.dataset.del }, $t('已删除')));
 }
@@ -428,7 +428,7 @@ function pings() {
 const SET_SECTIONS = [
   [$t('站点'), $t('站点描述、私有站点与分享链接在「站点」页。'), [['site_title', $t('站点标题')], ['default_lang', $t('默认语言（访客没有手动切换时使用）'), 'select', [['zh', '中文'], ['en', 'English'], ['auto', $t('跟随浏览器')]]], ['base_url', $t('公开访问地址（用于安装命令，留空自动识别）'), 'text', { ph: 'https://probe.example.com' }], ['timezone', $t('时区（流量重置/到期计算）')]]],
   ['Agent', '', [['report_interval', $t('Agent 上报间隔（秒）'), 'number'], ['auto_update', $t('Agent 自动更新'), 'check'], ['geo_lookup', $t('自动识别国家/地区并显示国旗（调用 ip-api.com / country.is / ipinfo.io；节点里手动填写的国家代码优先）'), 'check']]],
-  [$t('仪表盘'), $t('三网最优线路：每个网络列出 5 台，丢包低于阈值的按延迟排在前面，不足 5 台时用其余在线节点按丢包补齐并标记「超阈值」。'), [['best_max_loss', $t('最优线路丢包阈值（%，默认 10）'), 'number']]],
+  [$t('仪表盘'), $t('三网最优线路：每个网络列出 5 台，丢包低于阈值的按延迟排在前面，不足 5 台时用其余在线节点按丢包补齐并标记「超阈值」。') + ' ' + $t('在延迟任务里勾选「显示在仪表盘线路排行」的任务也会作为额外标签按同样规则排行。'), [['best_max_loss', $t('最优线路丢包阈值（%，默认 10）'), 'number']]],
   [$t('公开 API'), ($t('只读 JSON：') + ['/api/v1/nodes', '/api/v1/nodes/{id}', '/api/v1/nodes/{id}/history?range=24h|7d|30d', '/api/v1/services'].map(x => '<code>' + x + '</code>').join(SEP) + $t('。设置了 Token 时需带') + ' <code>?token=</code> ' + $t('或') + ' <code>Authorization: Bearer</code>' + $t('。不包含 IP 与隐藏节点。')), [['api_token', $t('公开 API Token（留空则 /api/v1 无需 token）')]]],
 ];
 const SET_FIELDS = SET_SECTIONS.flatMap(s => s[2]);
@@ -534,26 +534,42 @@ async function dashboard(quiet) {
       <section class="card dz-card"><h3>${$t('最近告警')}</h3>${(d.events || []).length ? `<div class="rank">${d.events.slice().reverse().map(e => `<div class="rk rk-ev"><span class="tag ${e.state === 'resolved' ? 'ok-t' : 'bad'}">${esc(EVENT_KINDS[e.kind] || e.kind)}</span><span class="rk-msg" title="${esc(e.message)}">${esc(e.message || e.title)}</span><span class="rk-v muted num">${fmtAgo(e.time)}</span></div>`).join('')}</div>` : ('<div class="muted dz">' + $t('暂无告警') + '</div>')}</section>
     </div>`;
   // 最优 / 最差 切换、最优里的线路切换：只重绘这张卡片
+  chipInView();
   $('#linesCard').onclick = e => {
     const b = e.target.closest('[data-lv],[data-ln]'); if (!b) return;
     if (b.dataset.lv) { DASH_LV = b.dataset.lv; localStorage.setItem('lp-dash-lines', DASH_LV); }
-    if (b.dataset.ln) DASH_LN = b.dataset.ln;
+    if (b.dataset.ln) { DASH_LN = b.dataset.ln; localStorage.setItem('lp-dash-line', DASH_LN); }
+    const sc = ($('#linesCard .dz-lines') || {}).scrollLeft || 0;
     $('#linesCard').innerHTML = linesCard(DASH, nets);
+    const dl = $('#linesCard .dz-lines'); if (dl) dl.scrollLeft = sc;
+    chipInView();
   };
 }
-// 三网线路卡片：最优（每个网络最多 5 台：丢包低于阈值的按延迟排，不足时按丢包补齐并标「超阈值」）/ 最差（丢包优先）
-let DASH_LV = localStorage.getItem('lp-dash-lines') === 'worst' ? 'worst' : 'best', DASH_LN = '';
-function linesCard(d, worst) {
-  const best = d.best || [];
+// 线路卡片：三网 + 勾选了「显示在仪表盘线路排行」的延迟任务，每条线路一个标签。
+// 最优（每条最多 5 台：丢包低于阈值的按延迟排，不足时按丢包补齐并标「超阈值」）/ 最差（丢包优先，再看延迟）
+// keep the selected line tab visible when the tab row scrolls sideways (phones)
+function chipInView() {
+  const dl = $('#linesCard .dz-lines'), c = dl && dl.querySelector('.chip.on');
+  if (!c || dl.scrollWidth <= dl.clientWidth) return;
+  const l = c.offsetLeft - dl.offsetLeft, r = l + c.offsetWidth;
+  if (l < dl.scrollLeft) dl.scrollLeft = l - 8;
+  else if (r > dl.scrollLeft + dl.clientWidth - 18) dl.scrollLeft = r - dl.clientWidth + 26;
+}
+let DASH_LV = localStorage.getItem('lp-dash-lines') === 'worst' ? 'worst' : 'best', DASH_LN = localStorage.getItem('lp-dash-line') || '';
+function linesCard(d, worstAll) {
+  const best = d.best || [], worst = d.worst;
   const seg = `<span class="dz-seg" role="tablist"><button type="button" role="tab" data-lv="best" class="${DASH_LV === 'best' ? 'on' : ''}" aria-selected="${DASH_LV === 'best'}">${$t('最优')}</button><button type="button" role="tab" data-lv="worst" class="${DASH_LV === 'worst' ? 'on' : ''}" aria-selected="${DASH_LV === 'worst'}">${$t('最差')}</button></span>`;
   const thr = +(d.best_max_loss || 10);
-  const head = `<h3>${$t('三网线路')} <span class="muted">${DASH_LV === 'best' ? $t('延迟最低 · 丢包 &lt; {0}%', [thr]) : $t('丢包优先')}</span><span class="spacer"></span>${seg}</h3>`;
+  const custom = best.some(x => x.key.startsWith('p:'));
+  const head = `<h3><span class="dz-tt">${custom ? $t('线路排行') : $t('三网线路')}</span> <span class="muted dz-sub">${DASH_LV === 'best' ? $t('延迟最低 · 丢包 &lt; {0}%', [thr]) : $t('丢包优先')}</span><span class="spacer"></span>${seg}</h3>`;
   const none = '<div class="muted dz">' + $t('暂无数据') + '</div>';
-  if (DASH_LV === 'worst') return head + (worst ? `<div class="rank">${worst}</div>` : none);
-  if (!best.length) return head + none;
-  const cur = best.find(x => x.key === DASH_LN) || best.find(x => x.nodes.length) || best[0];
-  const chips = best.length > 1 ? `<div class="dz-lines">${best.map(x => `<button type="button" class="chip ${x.key === cur.key ? 'on' : ''}" data-ln="${esc(x.key)}">${esc(x.line || x.key)}</button>`).join('')}</div>` : `<div class="dz-lines"><span class="tag">${esc(cur.line || cur.key)}</span></div>`;
-  if (!cur.nodes.length) return head + chips + '<div class="muted dz">' + $t('该网络暂无在线节点数据') + '</div>';
+  // an older server without per-line worst lists: the mixed list as before
+  if (DASH_LV === 'worst' && !worst) return head + (worstAll ? `<div class="rank">${worstAll}</div>` : none);
+  const lines = DASH_LV === 'worst' ? worst : best;
+  if (!lines.length) return head + none;
+  const cur = lines.find(x => x.key === DASH_LN) || lines.find(x => x.nodes.length) || lines[0];
+  const chips = lines.length > 1 ? `<div class="dz-lines" role="tablist">${lines.map(x => `<button type="button" role="tab" class="chip${x.key === cur.key ? ' on' : ''}${x.key.startsWith('p:') ? ' cust' : ''}" aria-selected="${x.key === cur.key}" data-ln="${esc(x.key)}" title="${esc(x.line || x.key)}">${esc(x.line || x.key)}</button>`).join('')}</div>` : `<div class="dz-lines"><span class="tag">${esc(cur.line || cur.key)}</span></div>`;
+  if (!cur.nodes.length) return head + chips + '<div class="muted dz">' + (cur.key.startsWith('p:') ? $t('该任务暂无在线来源节点的有效数据') : $t('该网络暂无在线节点数据')) + '</div>';
   const overTip = esc($t('丢包超过阈值 {0}%，仅用于补足 5 台', [thr]));
   return head + chips + `<div class="rank">${cur.nodes.map((x, i) => `<div class="rk${x.over ? ' rk-over' : ''}"${x.over ? ` title="${overTip}"` : ''}><span class="rk-i num">${i + 1}</span>${nodeLink(x.id, x.name, x.country)}${x.over ? `<span class="tag warn rk-tag">${$t('超阈值')}</span>` : ''}<span class="rk-v num"><span class="${latLvl(x.avg)}">${x.avg >= 0 ? Math.round(x.avg) + 'ms' : $t('超时')}</span> · <span class="${lossLvl(x.loss)}">${(+x.loss).toFixed(0)}%</span></span></div>`).join('')}</div>`;
 }

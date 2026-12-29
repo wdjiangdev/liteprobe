@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.2.14 - 2026-12-29
+
+English: Latency tasks can opt in to the dashboard line ranking (per-task switch, off by default, also for existing tasks); opted-in tasks become extra tabs after the carriers with the same best/worst rules.
+
+- **新功能：仪表盘线路排行可加入自定义延迟任务**。「延迟任务」编辑框新增「显示在仪表盘线路排行」开关，默认关闭，已有任务升级后也保持关闭；列表里开启的任务带「仪表盘」标签
+- 开启的任务按延迟任务列表的顺序，作为额外标签排在 电信 / 联通 / 移动 之后；有自定义标签时卡片标题显示「线路排行」，否则仍是「三网线路」
+- 规则与三网一致：最优按延迟排（丢包低于 设置→仪表盘 的阈值，默认 10%），不足 5 台按丢包补齐并标「超阈值」。数据为各来源节点该任务最近窗口（约 100 次探测，10–60 分钟）的平均延迟与丢包；离线节点、待接入节点和过期结果（3 个间隔加 1 分钟无新结果）不计。「不测三网」只影响三网标签，自定义任务按该任务自己的来源节点计算
+- **最差也按线路分标签**：「最差」改为每条线路（含自定义任务）各列 5 台，丢包优先、再看延迟（之前是三网混在一起的 8 条）。所选标签与最优/最差会记住，10 秒刷新后保持
+- 标签多时桌面换行、手机单行横向滑动（选中的标签自动滚到可见），不挤压最优/最差按钮
+- Service Worker 缓存 v19；新增测试：开关默认关闭/旧数据兼容、自定义标签顺序与门槛、离线与过期结果排除、不测三网节点只排除三网、最差分线路
+
 ## v0.2.13 - 2026-12-29
 
 English: Small fixes: container/Docker/ZFS memory and disk figures, traffic quota beyond 100%, dialogs keep input on failed saves, no fake success toasts, Geo results for changed IPs, separate manual/auto backups, HTTP checks follow redirects (optional), stale DNS expires; new: clear the audit log, manual ordering of latency tasks.
