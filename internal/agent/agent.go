@@ -139,18 +139,103 @@ func wsURL(server string) (string, error) {
 	return u.String(), nil
 }
 
-func (a *Agent) send(t string, v any) error {
+func (a *Agent) send(t string, v any) error { return a.sendOn(nil, t, v) }
+
+// sendOn writes one frame on conn — only while conn is still the current
+// connection, so a report loop of an ended session can never write on the
+// next one (e.g. before its hello). nil = whatever connection is current.
+func (a *Agent) sendOn(conn *websocket.Conn, t string, v any) error {
 	b, err := proto.Encode(t, v)
 	if err != nil {
 		return err
 	}
+	return a.sendRaw(conn, b)
+}
+
+func (a *Agent) sendRaw(conn *websocket.Conn, b []byte) error {
 	a.wmu.Lock()
 	defer a.wmu.Unlock()
-	if a.conn == nil {
+	if a.conn == nil || (conn != nil && a.conn != conn) {
 		return errors.New("not connected")
 	}
 	a.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	return a.conn.WriteMessage(websocket.TextMessage, b)
+}
+
+// Task results wait in a bounded backlog while the server is unreachable and
+// are replayed in batches that stay well under the server's 1 MB frame limit.
+const (
+	maxBacklog       = 2000      // results kept while offline (oldest dropped)
+	batchMax         = 200       // results per frame
+	batchMaxBytes    = 256 << 10 // encoded size per frame
+	batchesPerReport = 5         // frames sent per report tick while draining
+)
+
+// addResult queues one task result, dropping the oldest beyond maxBacklog.
+func (a *Agent) addResult(tr proto.TaskResult) {
+	if len(tr.Err) > 300 {
+		tr.Err = tr.Err[:300]
+	}
+	a.mu.Lock()
+	a.results = append(a.results, tr)
+	if over := len(a.results) - maxBacklog; over > 0 {
+		a.results = append(a.results[:0:0], a.results[over:]...)
+	}
+	a.mu.Unlock()
+}
+
+// takeBatch removes up to batchMax of the oldest results.
+func (a *Agent) takeBatch() []proto.TaskResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := len(a.results)
+	if n > batchMax {
+		n = batchMax
+	}
+	if n == 0 {
+		return nil
+	}
+	b := append([]proto.TaskResult(nil), a.results[:n]...)
+	a.results = append(a.results[:0:0], a.results[n:]...)
+	return b
+}
+
+// requeue puts an unsent batch back in front, keeping order and the cap.
+func (a *Agent) requeue(b []proto.TaskResult) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.results = append(append([]proto.TaskResult(nil), b...), a.results...)
+	if over := len(a.results) - maxBacklog; over > 0 {
+		a.results = a.results[over:]
+	}
+}
+
+// flushResults sends queued results in batches on conn. A batch whose send
+// fails goes back to the queue instead of being lost.
+func (a *Agent) flushResults(conn *websocket.Conn) error {
+	for i := 0; i < batchesPerReport; i++ {
+		b := a.takeBatch()
+		if len(b) == 0 {
+			return nil
+		}
+		for {
+			msg, err := proto.Encode(proto.TypeTaskResult, b)
+			if err != nil {
+				return err
+			}
+			if len(msg) <= batchMaxBytes || len(b) == 1 {
+				if err := a.sendRaw(conn, msg); err != nil {
+					a.requeue(b)
+					return err
+				}
+				break
+			}
+			half := len(b) / 2 // too big: send the first half now, the rest later
+			a.requeue(b[half:])
+			b = b[:half]
+		}
+	}
+	return nil
 }
 
 func (a *Agent) session(ctx context.Context) error {
@@ -191,7 +276,7 @@ func (a *Agent) session(ctx context.Context) error {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() { <-sctx.Done(); conn.Close() }()
-	go a.reportLoop(sctx)
+	go a.reportLoop(sctx, conn)
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(agentReadTimeout))
@@ -246,7 +331,7 @@ func (a *Agent) persistToken() {
 	}
 }
 
-func (a *Agent) reportLoop(ctx context.Context) {
+func (a *Agent) reportLoop(ctx context.Context, conn *websocket.Conn) {
 	a.col.Collect() // prime counters
 	for {
 		a.mu.Lock()
@@ -265,14 +350,12 @@ func (a *Agent) reportLoop(ctx context.Context) {
 				rep.Nets = append(rep.Nets, proto.NetStat{Key: r.key, Ms: round(last), Avg: round(avg), Loss: round(loss), Seq: seq})
 			}
 		}
-		res := a.results
-		a.results = nil
 		a.mu.Unlock()
-		if err := a.send(proto.TypeReport, rep); err != nil {
-			return
+		if err := a.sendOn(conn, proto.TypeReport, rep); err != nil {
+			return // results stay queued for the next session
 		}
-		if len(res) > 0 {
-			a.send(proto.TypeTaskResult, res)
+		if err := a.flushResults(conn); err != nil {
+			return
 		}
 	}
 }
@@ -357,10 +440,8 @@ func (a *Agent) pingLoop(ctx context.Context, r *runner, t proto.Target, taskID 
 		r.win.Add(ms)
 		if taskID != nil {
 			_, avg, loss, _ := r.win.Stats()
-			a.mu.Lock()
-			a.results = append(a.results, proto.TaskResult{Kind: "ping", ID: *taskID, OK: err == nil, Ms: round(ms), Loss: round(loss), At: time.Now().Unix()})
 			_ = avg
-			a.mu.Unlock()
+			a.addResult(proto.TaskResult{Kind: "ping", ID: *taskID, OK: err == nil, Ms: round(ms), Loss: round(loss), At: time.Now().Unix()})
 		}
 		select {
 		case <-ctx.Done():
@@ -379,9 +460,7 @@ func (a *Agent) svcLoop(ctx context.Context, s proto.ServiceCheck) {
 	defer tk.Stop()
 	for {
 		res := probe.Check(s.Type, s.Target, s.Keyword, time.Duration(s.Timeout)*time.Second, s.Insecure)
-		a.mu.Lock()
-		a.results = append(a.results, proto.TaskResult{Kind: "svc", ID: s.ID, OK: res.OK, Ms: res.Ms, Code: res.Code, Err: res.Err, CertExpiry: res.CertExpiry, At: time.Now().Unix()})
-		a.mu.Unlock()
+		a.addResult(proto.TaskResult{Kind: "svc", ID: s.ID, OK: res.OK, Ms: res.Ms, Code: res.Code, Err: res.Err, CertExpiry: res.CertExpiry, At: time.Now().Unix()})
 		select {
 		case <-ctx.Done():
 			return
