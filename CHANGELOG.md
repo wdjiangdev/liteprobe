@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.2.20 - 2026-12-29
+
+English: Third batch of the v0.2.16 code review, part 1 (data safety): transient zero/drop traffic counter readings no longer recount the whole counter; legacy traffic data without a settings key recomputes instead of zeroing; a "null" data.json falls back to .bak and the first save after recovery preserves .bak; backup restore rolls data.json back if the history write fails, no longer holds the store lock during file IO, and caps total decompressed size/entry count (gzip bomb); history encoding no longer holds the lock; agent report floats are sanitized (Inf/NaN/huge clamped) before entering history; Save failures are logged instead of swallowed.
+
+- **流量计数瞬时归零/大幅回落不再整段重复计入**（审查中危）。此前 agent 读 /proc 失败上报 0,0 会把基线拉到 0，恢复时整个计数器再计一遍，可虚增数百 GB。现在 0,0 读数（基线非零、非重启）整帧忽略；非重启大幅回落（>50%）不移动基线，计数回来只计超出旧基线的部分；小幅回落（接口永久移除）仍移动基线、后续增长照常计
+- **旧数据改重置日不再清零本期流量**（审查中危）。无周期设置标记的旧数据，第一次带标记对齐时按设置变更用历史曲线重算，不再直接清零
+- **data.json 为 null 不再静默空配置启动**（审查中危）。此前 `null` 能解码成空配置且不报错，节点/设置全丢，首次保存还把损坏文件轮转覆盖完好的 .bak。现在非 JSON 对象一律按损坏处理、回退 .bak；从 .bak 恢复后的首次保存不触碰 .bak
+- **备份恢复更稳**（审查中危）：history 写入失败时 data.json 回滚到导入前版本，不留新配置+旧历史；恢复的文件 IO 不再持数据锁（只持保存锁），全队上报/API 不再被全量 IO 阻塞；解压加总量上限与条目数上限，gzip 炸弹/海量条目直接拒绝；history 编码先快照再无锁编码，不再持锁做 gzip+gob
+- **agent 上报数值校验**（审查中危）：CPU/负载/延迟/丢包等浮点入历史前钳制到合理范围，Inf/NaN/天文数字不再毒化历史与面板 JSON；history 写入层同样拒绝非有限值
+- **保存失败不再被吞**（审查中危）：各处裸 Save() 改为失败打日志，磁盘满时能在日志里看到，不再以为已保存
+
 ## v0.2.19 - 2026-12-29
 
 English: A custom site title no longer flashes the default "LiteProbe 探针" in the page header on refresh — the server now injects the custom title into the header brand text as well as the browser tab title.

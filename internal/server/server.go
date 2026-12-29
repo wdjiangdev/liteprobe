@@ -205,7 +205,7 @@ func (s *Server) Run(ctx context.Context) error {
 	for _, srv := range srvs {
 		srv.Shutdown(sc)
 	}
-	s.store.Save()
+	s.saveLogged()
 	s.hist.Save(s.histPath())
 	s.saveAlertState(true)
 	if err == http.ErrServerClosed {

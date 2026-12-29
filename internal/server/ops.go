@@ -67,7 +67,7 @@ func (s *Server) autoRenew(now time.Time) {
 		s.audit(nil, "auto_renew", l, true)
 	}
 	if len(logs) > 0 {
-		s.store.Save()
+		s.saveLogged()
 	}
 }
 
@@ -148,7 +148,7 @@ func (s *Server) handleNodeBatch(w http.ResponseWriter, r *http.Request) {
 			s.alert.Forget("n:" + id + ":")
 		}
 	}
-	s.store.Save()
+	s.saveLogged()
 	s.pushConfigAll()
 	writeJSON(w, map[string]any{"ok": true, "count": n})
 }
@@ -221,7 +221,7 @@ func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request) {
 		s.store.D.PingTasks, np = reorderByID(s.store.D.PingTasks, func(p *PingTask) string { return p.ID }, req.Pings)
 	}
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	writeJSON(w, map[string]any{"ok": true, "groups": ng, "nodes": nn, "pings": np})
 }
 

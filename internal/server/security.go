@@ -55,7 +55,7 @@ func (s *Server) newSession(r *http.Request) string {
 	}
 	s.store.D.Sessions = keep
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	return tok
 }
 
@@ -109,7 +109,7 @@ func (s *Server) revokeSessions(match func(*Session) bool) int {
 	}
 	s.store.D.Sessions = keep
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	return n
 }
 
@@ -173,7 +173,7 @@ func (s *Server) checkSecondFactor(secret string, _ int64, code string) bool {
 	}
 	s.store.mu.Unlock()
 	if ok {
-		s.store.Save() // persist before answering: a replayed code must fail even after a crash
+		s.saveLogged() // persist before answering: a replayed code must fail even after a crash
 		return true
 	}
 	h := hashCode(code)
@@ -189,7 +189,7 @@ func (s *Server) checkSecondFactor(secret string, _ int64, code string) bool {
 	}
 	s.store.mu.Unlock()
 	if used {
-		s.store.Save()
+		s.saveLogged()
 	}
 	return used
 }
@@ -362,7 +362,7 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.totpPending = ""
 	s.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	writeJSON(w, map[string]any{"ok": true, "backup_codes": plain})
 }
 
@@ -379,7 +379,7 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.Lock()
 	s.store.D.Settings.TOTPSecret, s.store.D.Settings.TOTPBackup, s.store.D.Settings.TOTPLastUse = "", nil, 0
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	writeJSON(w, ok())
 }
 

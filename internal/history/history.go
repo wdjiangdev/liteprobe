@@ -253,6 +253,9 @@ type Store struct {
 func NewStore() *Store { return &Store{M: map[string]*Series{}} }
 
 func (st *Store) Add(key string, ts int64, v float64) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return // never let a poisoned value into history (breaks JSON output)
+	}
 	st.mu.Lock()
 	s := st.M[key]
 	if s == nil {
@@ -354,10 +357,31 @@ func (st *Store) DeletePrefix(prefix string) {
 
 // Encode writes the whole store as gzip-compressed gob (the history.gob format).
 func (st *Store) Encode(w io.Writer) error {
+	// Deep-copy under the lock, encode unlocked: gob+gzip of the whole
+	// history must not stall Add/Query for its whole duration.
 	st.mu.Lock()
-	defer st.mu.Unlock()
+	m := make(map[string]*Series, len(st.M))
+	for k, s := range st.M {
+		if s == nil {
+			m[k] = nil // keep: gob rejects it, same as before
+			continue
+		}
+		cp := *s
+		if s.Fine != nil {
+			f := *s.Fine
+			f.Vals = append([]float32(nil), s.Fine.Vals...)
+			cp.Fine = &f
+		}
+		if s.Coarse != nil {
+			c := *s.Coarse
+			c.Vals = append([]float32(nil), s.Coarse.Vals...)
+			cp.Coarse = &c
+		}
+		m[k] = &cp
+	}
+	st.mu.Unlock()
 	zw := gzip.NewWriter(w)
-	if err := gob.NewEncoder(zw).Encode(st.M); err != nil {
+	if err := gob.NewEncoder(zw).Encode(m); err != nil {
 		return err
 	}
 	return zw.Close()
@@ -388,7 +412,8 @@ func Decode(r io.Reader) (map[string]*Series, error) {
 		return nil, err
 	}
 	m := map[string]*Series{}
-	if err := gob.NewDecoder(zr).Decode(&m); err != nil {
+	// Cap decompressed size so a crafted gzip cannot expand unboundedly.
+	if err := gob.NewDecoder(io.LimitReader(zr, 1<<30)).Decode(&m); err != nil {
 		return nil, err
 	}
 	if m == nil {

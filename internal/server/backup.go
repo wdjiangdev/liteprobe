@@ -94,9 +94,12 @@ func ReadBackup(r io.Reader) (*Backup, error) {
 	if err != nil {
 		return nil, errors.New("不是有效的备份文件（需要 LiteProbe 导出的 .tar.gz）")
 	}
-	tr := tar.NewReader(gz)
+	// Cap the total decompressed stream: per-entry limits alone let a
+	// gzip bomb burn CPU/memory through thousands of skipped entries.
+	tr := tar.NewReader(io.LimitReader(gz, maxBackupSize+4<<20))
 	b := &Backup{}
 	var gotMeta bool
+	entries := 0
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -104,6 +107,9 @@ func ReadBackup(r io.Reader) (*Backup, error) {
 		}
 		if err != nil {
 			return nil, fmt.Errorf("备份文件损坏：%v", err)
+		}
+		if entries++; entries > 16 {
+			return nil, errors.New("备份文件条目过多")
 		}
 		if h.Typeflag != tar.TypeReg {
 			continue
@@ -215,6 +221,13 @@ func RestoreToDir(dir string, b *Backup, keepSecret string) (string, error) {
 	}
 	if b.Hist != nil {
 		if err := fsutil.WriteAtomic(histPath, b.Hist, 0600); err != nil {
+			// Two files cannot be swapped atomically; roll data.json back
+			// so a failed restore never leaves new config + old history.
+			if rb, rerr := os.ReadFile(dataPath + ".pre-import-" + ts); rerr == nil {
+				_ = fsutil.WriteAtomic(dataPath, rb, 0600)
+			} else {
+				os.Remove(dataPath)
+			}
 			return "", err
 		}
 	}
@@ -318,21 +331,23 @@ func (s *Server) restoreLive(b *Backup) (string, error) {
 	// write lock for the whole swap: a Save that already marshaled the old
 	// data must not land after the restore and write the old data back.
 	s.store.saveMu.Lock()
-	s.store.mu.Lock()
+	s.store.mu.RLock()
 	secret, oldHash := s.store.D.Settings.SessionSecret, s.store.D.Settings.AdminHash
 	sessions := s.store.D.Sessions // the admin doing the restore stays signed in
+	s.store.mu.RUnlock()
+	// File IO runs under saveMu only (no Save can land meanwhile); holding
+	// store.mu across it would stall every agent report and API call.
 	ts, err := RestoreToDir(s.opt.DataDir, b, secret)
 	if err != nil {
-		s.store.mu.Unlock()
 		s.store.saveMu.Unlock()
 		return "", err
 	}
 	ns, err := LoadStore(filepath.Join(s.opt.DataDir, "data.json"))
 	if err != nil {
-		s.store.mu.Unlock()
 		s.store.saveMu.Unlock()
 		return "", err
 	}
+	s.store.mu.Lock()
 	s.store.D = ns.D
 	s.store.D.Settings.SessionSecret = secret
 	s.store.D.Sessions = sessions

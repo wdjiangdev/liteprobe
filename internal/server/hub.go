@@ -455,7 +455,40 @@ const (
 	maxResultFutureSk = 5 * time.Second
 )
 
+// sanitizeReport clamps agent-supplied floats to sane ranges: a buggy or
+// hostile agent must not poison history/panel JSON with Inf/NaN/huge values.
+func sanitizeReport(rep *proto.Report) {
+	clamp := func(v, lo, hi float64) float64 {
+		if v != v || v < lo {
+			return lo
+		}
+		if v > hi {
+			return hi
+		}
+		return v
+	}
+	rep.CPU = clamp(rep.CPU, 0, 10000)
+	rep.Load1 = clamp(rep.Load1, 0, 1e6)
+	rep.Load5 = clamp(rep.Load5, 0, 1e6)
+	rep.Load15 = clamp(rep.Load15, 0, 1e6)
+	for i := range rep.Nets {
+		rep.Nets[i].Ms = clamp(rep.Nets[i].Ms, -1, 600000)
+		rep.Nets[i].Avg = clamp(rep.Nets[i].Avg, -1, 600000)
+		rep.Nets[i].Loss = clamp(rep.Nets[i].Loss, 0, 100)
+	}
+	if rep.TCPConns < 0 {
+		rep.TCPConns = 0
+	}
+	if rep.UDPConns < 0 {
+		rep.UDPConns = 0
+	}
+	if rep.Procs < 0 {
+		rep.Procs = 0
+	}
+}
+
 func (s *Server) onReport(id string, rep *proto.Report) {
+	sanitizeReport(rep)
 	now := time.Now()
 	ts := now.Unix() // history uses the server's receive time, never the agent clock
 	s.store.mu.RLock()

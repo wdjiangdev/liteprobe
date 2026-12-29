@@ -102,7 +102,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 	s.store.D.Settings.Shares = append(keep, sh)
 	base := baseURL(r, s.store.D.Settings.BaseURL)
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	writeJSON(w, map[string]any{"ok": true, "token": sh.Token, "url": base + "/?share=" + url.QueryEscape(sh.Token)})
 }
 
@@ -118,7 +118,7 @@ func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.D.Settings.Shares = keep
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	writeJSON(w, ok())
 }
 

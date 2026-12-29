@@ -237,6 +237,9 @@ type Store struct {
 	saveMu sync.Mutex // serializes Save (and the restore swap) so snapshots land in order
 	path   string
 	D      Data
+	// recovered is set when LoadStore fell back to path+".bak"; the first
+	// Save then preserves .bak instead of rotating the corrupt file over it.
+	recovered bool
 }
 
 // NewID returns a random 64-bit hex id. Use Store.newNodeID / uniqueID where
@@ -269,6 +272,7 @@ func LoadStore(path string) (*Store, error) {
 		if os.IsNotExist(err) && !exists(path+".bak") {
 			// fresh install
 		} else if berr := s.loadFile(path + ".bak"); berr == nil {
+			s.recovered = true
 			log.Printf("数据文件 %s 损坏或缺失（%v），已从备份 %s.bak 恢复", path, err, path)
 		} else if !os.IsNotExist(err) {
 			// keep the broken file for inspection and start fresh rather than crash-looping
@@ -333,7 +337,19 @@ func (s *Store) Save() error {
 	if err != nil {
 		return err
 	}
+	if s.recovered {
+		s.recovered = false
+		return fsutil.WriteAtomicPreserveBak(s.path, b, 0600)
+	}
 	return fsutil.WriteAtomic(s.path, b, 0600)
+}
+
+// saveLogged saves and logs failures instead of swallowing them: a full
+// disk must not leave the admin believing a change was persisted.
+func (s *Server) saveLogged() {
+	if err := s.store.Save(); err != nil {
+		log.Printf("保存数据失败：%v", err)
+	}
 }
 
 func (s *Store) loadFile(p string) error {
@@ -341,8 +357,15 @@ func (s *Store) loadFile(p string) error {
 	if err != nil {
 		return err
 	}
-	if len(bytes.TrimSpace(b)) == 0 {
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 {
 		return fmt.Errorf("文件为空")
+	}
+	if trimmed[0] != '{' {
+		// "null" unmarshals into a zero Data without error; starting from
+		// that empty config would silently wipe nodes/settings and the
+		// first Save would destroy the .bak. Treat it as corrupt.
+		return fmt.Errorf("文件内容不是 JSON 对象")
 	}
 	var d Data
 	if err := json.Unmarshal(b, &d); err != nil {

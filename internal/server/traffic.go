@@ -74,6 +74,13 @@ func (t *Traffic) Update(rawIn, rawOut, uptime uint64, now time.Time, resetDay i
 // UpdateCfg is Update with the period settings key (see Align).
 func (t *Traffic) UpdateCfg(rawIn, rawOut, uptime uint64, now time.Time, resetDay int, cfg string, integ Integrator) {
 	t.Align(now, resetDay, cfg, integ)
+	// A 0,0 reading with a non-zero baseline is the agent failing to read
+	// /proc, not a counter reset: ignore it entirely. Moving the baseline
+	// to zero would count the whole counter again when readings recover.
+	if rawIn == 0 && rawOut == 0 && t.HasLast && (t.LastRawIn > 0 || t.LastRawOut > 0) &&
+		!(uptime > 0 && t.LastUptime > 0 && uptime < t.LastUptime) {
+		return
+	}
 	if t.HasLast {
 		rebooted := uptime > 0 && t.LastUptime > 0 && uptime < t.LastUptime
 		dIn := delta(rawIn, t.LastRawIn, rebooted)
@@ -90,7 +97,19 @@ func (t *Traffic) UpdateCfg(rawIn, rawOut, uptime uint64, now time.Time, resetDa
 		t.In += dIn
 		t.Out += dOut
 	}
-	t.LastRawIn, t.LastRawOut, t.HasLast = rawIn, rawOut, true
+	// On a large non-reboot drop (>50%: transient partial read, counter
+	// source briefly gone) keep the old baseline per direction: if the
+	// counter comes back, only the excess over the old baseline counts,
+	// never the whole recovered amount again. Small drops (an interface
+	// removed for good) move the baseline so later growth counts.
+	rebooted := uptime > 0 && t.LastUptime > 0 && uptime < t.LastUptime
+	if !t.HasLast || rebooted || rawIn*2 >= t.LastRawIn {
+		t.LastRawIn = rawIn
+	}
+	if !t.HasLast || rebooted || rawOut*2 >= t.LastRawOut {
+		t.LastRawOut = rawOut
+	}
+	t.HasLast = true
 	t.LastAt = now.Unix()
 	if uptime > 0 {
 		t.LastUptime = uptime
@@ -106,7 +125,9 @@ func (t *Traffic) UpdateCfg(rawIn, rawOut, uptime uint64, now time.Time, resetDa
 // means "unknown" and never triggers a recompute.
 func (t *Traffic) Align(now time.Time, resetDay int, cfg string, integ Integrator) {
 	ps := PeriodStart(now, resetDay).Unix()
-	changed := cfg != "" && t.Cfg != "" && cfg != t.Cfg
+	// Legacy data has no Cfg: treat the first known cfg as a settings
+	// change (recompute via history) instead of zeroing the period.
+	changed := cfg != "" && cfg != t.Cfg
 	if t.PeriodStart != ps {
 		switch {
 		case t.PeriodStart <= 0:

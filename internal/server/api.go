@@ -776,7 +776,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setLoc()
 	s.realignTraffic()
-	s.store.Save()
+	s.saveLogged()
 	s.pushConfigAll()
 	writeJSON(w, ok())
 }
@@ -834,7 +834,7 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 	}
 	id := n.ID
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	s.pushConfigAll()
 	writeJSON(w, map[string]any{"ok": true, "id": id})
 }
@@ -855,7 +855,7 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 	s.store.unlinkNodeLocked(req.ID)
 	s.store.mu.Unlock()
 	s.purgeNode(req.ID)
-	s.store.Save()
+	s.saveLogged()
 	s.pushConfigAll()
 	writeJSON(w, ok())
 }
@@ -879,7 +879,7 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 		g.RegToken = RandHex(16)
 	}
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	writeJSON(w, ok())
 }
 
@@ -887,7 +887,7 @@ func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	var req idReq
 	decode(r, &req)
 	s.store.mu.Lock()
-	defer func() { s.store.mu.Unlock(); s.store.Save() }()
+	defer func() { s.store.mu.Unlock(); s.saveLogged() }()
 	if len(s.store.D.Groups) <= 1 {
 		httpErr(w, 400, "至少保留一个分组")
 		return
@@ -955,7 +955,7 @@ func (s *Server) handleServiceSave(w http.ResponseWriter, r *http.Request) {
 	delete(s.svcNext, req.ID)
 	delete(s.svcRes, req.ID)
 	s.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	s.pushConfigAll()
 	writeJSON(w, ok())
 }
@@ -974,7 +974,7 @@ func (s *Server) handleServiceDelete(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.Unlock()
 	s.hist.DeletePrefix("s:" + req.ID + ":")
 	s.alert.Forget("s:" + req.ID + ":")
-	s.store.Save()
+	s.saveLogged()
 	s.pushConfigAll()
 	writeJSON(w, ok())
 }
@@ -1019,7 +1019,7 @@ func (s *Server) handlePingSave(w http.ResponseWriter, r *http.Request) {
 		s.store.D.PingTasks = append(s.store.D.PingTasks, &req)
 	}
 	s.store.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	s.pushConfigAll()
 	writeJSON(w, ok())
 }
@@ -1040,7 +1040,7 @@ func (s *Server) handlePingDelete(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	delete(s.pingRes, req.ID)
 	s.mu.Unlock()
-	s.store.Save()
+	s.saveLogged()
 	s.pushConfigAll()
 	writeJSON(w, ok())
 }
