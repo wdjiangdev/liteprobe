@@ -777,13 +777,13 @@ async function totpSetup() {
   $('#totpOn').hidden = true;
   $('#totpBox').innerHTML = `<div class="totp"><img class="qr" src="/api/admin/totp/qr.png?t=${Date.now()}" alt="${$t('两步验证二维码')}" width="196" height="196">
     <div class="totp-s"><ol class="tight"><li>${$t('用验证器 App 扫描二维码，或手动输入密钥：')}<br><code class="secret">${esc(r.secret.replace(/(.{4})/g, '$1 ').trim())}</code> <button class="btn sm" id="cpSec">${$t('复制')}</button></li>
-    <li>${$t('输入 App 显示的 6 位验证码完成开启：')}</li></ol>
-    <div class="row"><input id="totpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" aria-label="${$t('验证码')}"><button class="btn primary" id="totpEnable">${$t('确认开启')}</button></div></div></div>`;
+    <li>${$t('输入管理员密码和 App 显示的 6 位验证码完成开启：')}</li></ol>
+    <div class="row"><input id="totpPass" type="password" autocomplete="current-password" placeholder="${$t('管理员密码')}" aria-label="${$t('管理员密码')}"><input id="totpCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" aria-label="${$t('验证码')}"><button class="btn primary" id="totpEnable">${$t('确认开启')}</button></div></div></div>`;
   $('#cpSec').onclick = () => copy(r.secret);
-  $('#totpCode').focus();
+  $('#totpPass').focus();
   $('#totpEnable').onclick = async () => {
     try {
-      const x = await api('/api/admin/totp/enable', { code: $('#totpCode').value });
+      const x = await api('/api/admin/totp/enable', { code: $('#totpCode').value, password: $('#totpPass').value });
       const txt = $t('LiteProbe 两步验证备用码（每个只能用一次）') + '\n' + x.backup_codes.join('\n') + '\n';
       $('#totpBox').innerHTML = `<div class="codes-box"><p><b class="ok">${$t('✓ 两步验证已开启。')}</b>${$t('请保存下面 10 个备用码，手机丢失时可代替动态码登录，每个只能用一次。此处只显示这一次。')}</p>
         <div class="codes num">${x.backup_codes.map(c => `<code>${esc(c)}</code>`).join('')}</div>

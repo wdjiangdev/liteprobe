@@ -187,7 +187,14 @@ func TestTOTPLoginFlow(t *testing.T) {
 		t.Fatal("enabled with a wrong code")
 	}
 	code, _ := TOTPCode(sec, time.Now().Unix()/30)
-	st, m := a.do("POST", "/api/admin/totp/enable", map[string]string{"code": code})
+	// binding needs the password too (symmetric with disable)
+	if st, _ := a.do("POST", "/api/admin/totp/enable", map[string]string{"code": code}); st != 400 {
+		t.Fatal("enabled without the password")
+	}
+	if st, _ := a.do("POST", "/api/admin/totp/enable", map[string]string{"code": code, "password": "wrong"}); st != 400 {
+		t.Fatal("enabled with a wrong password")
+	}
+	st, m := a.do("POST", "/api/admin/totp/enable", map[string]string{"code": code, "password": "secret-pass"})
 	codes, _ := m["backup_codes"].([]any)
 	if st != 200 || len(codes) != 10 {
 		t.Fatalf("enable: %d %v", st, m)

@@ -162,13 +162,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkSecondFactor accepts a TOTP code (no replay) or an unused backup code.
-func (s *Server) checkSecondFactor(secret string, last int64, code string) bool {
-	if ctr, ok := VerifyTOTP(secret, code, time.Now(), last); ok {
-		s.store.mu.Lock()
-		if ctr > s.store.D.Settings.TOTPLastUse {
-			s.store.D.Settings.TOTPLastUse = ctr
-		}
-		s.store.mu.Unlock()
+// The check and the update of the last used time step happen under one lock,
+// so two concurrent logins can never both spend the same code.
+func (s *Server) checkSecondFactor(secret string, _ int64, code string) bool {
+	s.store.mu.Lock()
+	ctr, ok := VerifyTOTP(secret, code, time.Now(), s.store.D.Settings.TOTPLastUse)
+	if ok {
+		s.store.D.Settings.TOTPLastUse = ctr
+	}
+	s.store.mu.Unlock()
+	if ok {
 		s.store.Save() // persist before answering: a replayed code must fail even after a crash
 		return true
 	}
@@ -327,8 +330,18 @@ func qrImage(c *qr.Code, scale int) image.Image {
 }
 
 func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Code string }
+	var req struct{ Code, Password string }
 	decode(r, &req)
+	// binding (or rebinding) a second factor needs the password, like disabling it:
+	// a stolen session alone must not be able to take over the account's 2FA
+	s.store.mu.RLock()
+	hash := s.store.D.Settings.AdminHash
+	s.store.mu.RUnlock()
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
+		time.Sleep(300 * time.Millisecond)
+		httpErr(w, 400, "密码错误")
+		return
+	}
 	s.mu.Lock()
 	sec := s.totpPending
 	s.mu.Unlock()

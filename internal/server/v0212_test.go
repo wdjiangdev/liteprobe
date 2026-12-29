@@ -2,6 +2,8 @@ package server
 
 import (
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,5 +159,34 @@ func TestAgentDataLimits(t *testing.T) {
 	s.onTaskResults("n1", []proto.TaskResult{{Kind: "svc", ID: "sv", OK: false, Err: "old", At: now - 600}})
 	if r := s.svcRes["sv"]["n1"]; !r.OK || r.Fails != 0 {
 		t.Fatalf("older replay replaced newer state: %+v", r)
+	}
+}
+
+func TestTOTPCodeCannotBeSpentTwiceConcurrently(t *testing.T) {
+	s, _ := newTestServer(t)
+	sec := NewTOTPSecret()
+	s.store.mu.Lock()
+	s.store.D.Settings.TOTPSecret = sec
+	s.store.mu.Unlock()
+	code, _ := TOTPCode(sec, time.Now().Unix()/30)
+	var wg sync.WaitGroup
+	var okN atomic.Int32
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if s.checkSecondFactor(sec, 0, code) { // stale "last" from before the race
+				okN.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if okN.Load() != 1 {
+		t.Fatalf("one TOTP code accepted %d times", okN.Load())
+	}
+	// an older step than the one just used is refused too
+	prev, _ := TOTPCode(sec, time.Now().Unix()/30-1)
+	if s.checkSecondFactor(sec, 0, prev) {
+		t.Fatal("older time step accepted after a newer one")
 	}
 }
