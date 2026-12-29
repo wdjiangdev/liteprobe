@@ -1,5 +1,23 @@
 # 更新日志
 
+## v0.2.13 - 2026-12-29
+
+English: Small fixes: container/Docker/ZFS memory and disk figures, traffic quota beyond 100%, dialogs keep input on failed saves, no fake success toasts, Geo results for changed IPs, separate manual/auto backups, HTTP checks follow redirects (optional), stale DNS expires; new: clear the audit log, manual ordering of latency tasks.
+
+- **新功能：清除操作日志**。「操作日志」页新增「清除」按钮：可清除 7 / 30 / 90 天前的记录或全部记录（全部需再次确认）；清除后会写入一条「清除了操作日志（N 条）」，清除动作本身可追溯。接口 `POST /api/admin/audit/clear`，仅管理员
+- **新功能：延迟任务手动排序**。后台「延迟任务」列表可拖动排序（另有 ↑ ↓ ⤒ 按钮，方便手机），顺序保存在服务端；首页卡片/表格里的延迟任务小标签和节点详情页的延迟图表都按这个顺序显示。已有任务保持原顺序
+- **Agent：容器内存统计**。只设置了 CPU 配额、没有内存限制的容器，内存改用主机的已用/总量（之前是容器用量对主机总量，比例偏低）；设置了内存限制时仍用 cgroup 的用量/限制
+- **Agent：Docker 磁盘统计**。以 `--root /host` 方式挂载主机根目录运行时，读取主机的挂载表并统计所有真实分区（之前只算根分区）
+- **Agent：ZFS 不再重复计算**。同一存储池的多个 dataset 共享剩余空间，剩余空间每个池只计一次（之前每个 dataset 都加一遍，总量虚高）
+- **流量配额超过 100%**。首页和节点页显示真实百分比（如 112%）并注明超出多少，首页数字变红；进度条仍封顶
+- **后台对话框**。保存失败时对话框不再关闭，已填写的内容保留并提示错误；保存中按钮暂时禁用防止重复提交
+- **不再假提示成功**。撤销会话失败时只提示失败（之前会同时提示「已撤销」）；复制在剪贴板接口不可用、兜底复制也失败时提示「复制失败」
+- **Geo：IP 变化**。国家查询完成时若节点 IP 已变，丢弃旧结果并按新 IP 重新查询（之前可能把旧 IP 的国家写到节点上，且新 IP 的查询会被正在进行的旧查询挡掉）
+- **备份：手动与自动分开**。「立即备份」生成的文件名带 `-manual`，单独轮换；同一天的手动备份不再让当天的自动备份跳过，也不会挤掉自动备份
+- **服务检测：HTTP 跟随跳转**。默认跟随最多 5 次跳转，按最终响应判断（之前 3xx 直接算正常）；每个监控可勾选「不跟随跳转（3xx 视为正常）」保持旧行为。旧版 Agent 在升级前仍按旧行为检测
+- **DNS 解析失败**。解析失败时缓存的旧地址最多再用 30 分钟，之后报告解析失败（之前永久沿用旧 IP）
+- Service Worker 缓存 v18；新增测试：ZFS/挂载统计、Geo IP 变化、手动/自动备份、HTTP 跳转、DNS 过期、清除操作日志、延迟任务排序
+
 ## v0.2.12 - 2026-12-29
 
 English: Alert and data accuracy: online status needs fresh reports, stale service results become unknown, deleting a node clears its alerts; traffic periods split at the boundary and are recomputed (not zeroed) when the reset day or timezone changes, virtual interfaces excluded; agent data limits and server-side timestamps; bounded offline backlog replayed in batches; TOTP replay fix and password-protected 2FA binding; content-hashed assets, a stricter service worker and a Content-Security-Policy.
