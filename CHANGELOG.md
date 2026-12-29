@@ -1,5 +1,13 @@
 # 更新日志
 
+## v0.2.18 - 2026-12-29
+
+English: Second batch of fixes from the v0.2.16 code review (high-severity items 3, 4 and 5): a malformed history file in a backup is now rejected instead of crash-looping the server after import; agent handshakes racing node deletion or backup restore can no longer panic or leave zombie connections; and pending nodes can no longer be claimed with self-reported identity — claiming now requires the connection source IP to match, or --name plus the node's one-time claim code shown in the admin panel.
+
+- **畸形 history 备份不再导入后崩溃循环**（审查高危3）。此前备份导入只验 history.gob 能解码：里面若有 nil 序列、nil 环、步长为 0、空环等畸形结构，文件照样落盘，之后每次启动加载历史都在 Resize 处 panic、崩溃循环。现在解码时逐项校验（序列/环非空、步长正确、环长有界、桶数值有限），畸形文件在导入时就被拒绝；启动加载遇到畸形文件也只报错并以空历史启动，不再崩
+- **握手与删节点/恢复备份竞态**（审查高危4）。此前 agent 握手期间节点被删、或备份恢复换掉数据，服务端可能 nil panic；删节点/恢复清掉运行时状态之后，握手中的连接还可能注册成僵尸连接，继续给已删节点写历史、运行时条目永不清理。现在握手两处复查节点仍存在（注册运行时状态时持数据写锁，与删节点/恢复互斥），节点已不在就干净断开；已删节点的上报/结果直接丢弃、不重建历史
+- **待接入节点认领不再认自报身份**（审查高危5）。此前持有共享注册令牌的人自报 MachineID、公网 IP 或节点名，就能冒领待接入节点并拿到它的专属令牌；分组注册令牌还能认领别组的待接入节点。现在认领只认两种证明：连接来源 IP 与认领 IP 相同（Agent 自报的 IP 不再参与），或 `--name 节点名` 加后台待接入列表里的一次性认领码 `--claim-code 认领码`（认领成功即作废）；MachineID 认领已取消；分组令牌只能认领本组待接入节点。已有待接入节点升级后自动生成认领码（后台可见，公开页不显示）。已接入节点与新节点自动注册不受影响；Service Worker 缓存 v23
+
 ## v0.2.17 - 2026-12-29
 
 English: First batch of fixes from the v0.2.16 code review (high-severity items 1 and 2 only): a failed report write now tears the session down and reconnects instead of silently stopping reports forever, and agents self-heal half-open connections via an app-level heartbeat (ping every 20s; no server message for 60s means reconnect).

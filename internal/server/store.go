@@ -183,6 +183,9 @@ type Node struct {
 	Pending    bool     `json:"pending,omitempty"`
 	KomariUUID string   `json:"komari_uuid,omitempty"`
 	ClaimIPs   []string `json:"claim_ips,omitempty"`
+	// ClaimCode is the one-time code an agent must present (--claim-code)
+	// to claim this pending node by name. Admin-only, cleared on claim.
+	ClaimCode string `json:"claim_code,omitempty"`
 	// OfflineGrace overrides the offline rule threshold (seconds), 0 = rule default.
 	OfflineGrace int `json:"offline_grace,omitempty"`
 	// AutoRenew advances Expire by one billing cycle once it has passed.

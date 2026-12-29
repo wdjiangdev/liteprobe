@@ -35,7 +35,7 @@ func usage() {
 
 用法:
   liteprobe server [--listen 127.0.0.1:8090] [--data ./data] [--dist DIR] [--password PASS] [--trusted-proxies 127.0.0.1,::1]
-  liteprobe agent  --server https://probe.example.com --token TOKEN [--name 名称] [--config FILE] [--proc /host/proc]
+  liteprobe agent  --server https://probe.example.com --token TOKEN [--name 名称] [--claim-code 认领码] [--config FILE] [--proc /host/proc]
   liteprobe passwd --data ./data --password NEWPASS [--reset-2fa]
   liteprobe backup --data ./data -o FILE [--no-history]
   liteprobe restore --data ./data FILE        （先停止服务）
@@ -94,10 +94,11 @@ func main() {
 		root := fs.String("root", env("LP_ROOT", "/"), "filesystem root for disk usage (e.g. /host/root)")
 		noUp := fs.Bool("no-update", os.Getenv("LP_NO_UPDATE") == "1", "disable self-update")
 		insecure := fs.Bool("insecure", false, "skip TLS verification")
-		name := fs.String("name", env("LP_NAME", ""), "node name when registering with a registration token (also claims a pending imported node with this exact name)")
+		name := fs.String("name", env("LP_NAME", ""), "node name when registering with a registration token")
+		claimCode := fs.String("claim-code", env("LP_CLAIM_CODE", ""), "one-time code from the admin panel to claim a pending node together with --name")
 		fs.Parse(os.Args[2:])
 		agent.Bootstrap(version) // finish or roll back a self-update on trial
-		a := agent.New(agent.Options{Server: *srv, Token: *tok, ConfigPath: *cfg, Proc: *proc, Root: *root, Version: version, NoUpdate: *noUp, Insecure: *insecure, Name: *name})
+		a := agent.New(agent.Options{Server: *srv, Token: *tok, ConfigPath: *cfg, Proc: *proc, Root: *root, Version: version, NoUpdate: *noUp, Insecure: *insecure, Name: *name, ClaimCode: *claimCode})
 		if err := a.Run(ctx); err != nil {
 			log.Fatal(err)
 		}

@@ -129,15 +129,21 @@ func TestRegTokenNeverReturnsExistingNodeToken(t *testing.T) {
 	if w2.NodeID != w.NodeID || w2.NodeToken != "" {
 		t.Fatalf("node token reconnect: %+v", w2)
 	}
-	// a pending node with that machine id may be claimed by the reg token
+	// a pending node is NOT claimed by self-reported machine id any more
+	// (v0.2.18, audit high-5): the reg token creates a fresh node instead,
+	// and the pending node is claimed by --name + one-time claim code.
 	s.store.mu.Lock()
-	s.store.D.Nodes = append(s.store.D.Nodes, &Node{ID: "pend1", Name: "P", Token: "tok-pend1", GroupID: "default", Pending: true, Info: NodeInfo{MachineID: "mid-p"}})
+	s.store.D.Nodes = append(s.store.D.Nodes, &Node{ID: "pend1", Name: "P", Token: "tok-pend1", GroupID: "default", Pending: true, ClaimCode: "code-p1", Info: NodeInfo{MachineID: "mid-p"}})
 	s.store.mu.Unlock()
-	_, w3 := dialAgent(t, ts, proto.Hello{Token: reg, Hostname: "p", MachineID: "mid-p", Version: "0.2.10"})
-	if w3.NodeID != "pend1" || w3.NodeToken != "tok-pend1" {
-		t.Fatalf("pending claim by machine id: %+v", w3)
+	_, w3 := dialAgent(t, ts, proto.Hello{Token: reg, Hostname: "p", MachineID: "mid-p", Version: "0.2.18"})
+	if w3.NodeID == "pend1" || w3.NodeToken == "tok-pend1" {
+		t.Fatalf("pending claimed by machine id: %+v", w3)
 	}
-	if n := len(s.store.D.Nodes); n != 2 {
+	_, w4 := dialAgent(t, ts, proto.Hello{Token: reg, Hostname: "p", MachineID: "mid-p2", Name: "P", ClaimCode: "code-p1", Version: "0.2.18"})
+	if w4.NodeID != "pend1" || w4.NodeToken != "tok-pend1" {
+		t.Fatalf("pending claim by name+code: %+v", w4)
+	}
+	if n := len(s.store.D.Nodes); n != 3 {
 		t.Fatalf("nodes = %d", n)
 	}
 	if len(w.NodeID) != 16 {

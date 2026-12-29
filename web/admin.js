@@ -251,15 +251,16 @@ function nodes() {
       secs.map(([g, ns]) => `<div class="grp-sec" data-grp="${esc(g.id)}">${secs.length > 1 || gs.length > 1 ? `<h3 class="stitle grp-t">${esc(grpName(g.name))} <span class="tag">${ns.length}</span></h3>` : ''}${rlist(ns, cols, card, nodeActs, '', n => `data-oid="${n.id}"`)}</div>`).join('')
       : empty(pend.length ? $t('还没有已接入的节点，在待接入节点的机器上运行批量安装命令') : $t('还没有节点，点「添加节点」生成安装命令'))) +
     (pend.length ? `<div class="section pend-sec"><div class="phead"><div><h3 class="stitle">${$t('待接入')} <span class="tag warn">${pend.length}</span></h3>
-      <p class="muted">${$t('从其他面板导入、还没有 Agent 连上的节点：不在首页显示、不告警。机器跑批量安装命令后按公网 IP（或')} <code>${$t('--name 节点名')}</code>${$t('）自动认领，保留名称、计费和标签；也可以用节点自己的「安装命令」直接绑定。')}</p></div></div>` +
+      <p class="muted">${$t('从其他面板导入、还没有 Agent 连上的节点：不在首页显示、不告警。机器跑批量安装命令后按连接来源 IP 自动认领，或在命令末尾加')} <code>--name</code> ${$t('节点名与下表的一次性认领码')} <code>--claim-code</code>${$t('按名称认领，保留名称、计费和标签；也可以用节点自己的「安装命令」直接绑定。')}</p></div></div>` +
       rlist(pend, [
         [$t('名称'), n => `<div class="cell-name">${nameHTML(n)}</div><div class="tags">${nodeTags(n)}</div>`, 'c-name'],
         [$t('分组'), n => `<span class="tag">${esc(groupName(n.group_id))}</span>`, 'c-grp'],
         [$t('系统'), n => esc(osText(n)), 'c-os'],
         [$t('认领 IP'), claimHTML, 'c-ip'],
+        [$t('认领码'), n => n.claim_code ? `<code>${esc(n.claim_code)}</code>` : '<span class="muted">—</span>', 'c-code'],
         [$t('状态'), seenText, 'c-seen'],
       ], n => ({ title: nameHTML(n) + `<span class="tag">${esc(groupName(n.group_id))}</span>`, sub: `<span>${seenText(n)}</span><span>${esc(osText(n))}</span>`,
-        body: `<div class="tags">${nodeTags(n)}</div><div class="icard-sub"><span>${$t('认领 IP：{0}', [claimHTML(n)])}</span></div>` }), nodeActs) + '</div>' : '');
+        body: `<div class="tags">${nodeTags(n)}</div><div class="icard-sub"><span>${$t('认领 IP：{0}', [claimHTML(n)])}</span>${n.claim_code ? `<span>${$t('认领码：')}<code>${esc(n.claim_code)}</code></span>` : ''}</div>` }), nodeActs) + '</div>' : '');
   $('#addNode').onclick = () => editNode({ group_id: D.groups[0].id, reset_day: 1, mode: 'sum', currency: 'CNY' });
   $('#batchCmd').onclick = showBatchCmd;
   $$('[data-edit]').forEach(b => b.onclick = () => editNode(D.nodes.find(n => n.id === b.dataset.edit)));
@@ -274,7 +275,7 @@ function nodes() {
   bindOrder($('#pane'), (id, box) => saveNodeOrder(id, box));
   $$('[data-mv]').forEach(b => b.onclick = () => moveNode(b.dataset.id, b.dataset.mv));
 }
-const claimHTML = n => (n.claim_ips || []).length ? (n.claim_ips.length === 1 ? `<code>${esc(n.claim_ips[0])}</code>` : `<code>${esc(n.claim_ips[0])}</code> <span class="muted">${$t('等 {0} 个', [n.claim_ips.length])}</span>`) : ('<span class="muted">' + $t('未知（可用 --name 认领）') + '</span>');
+const claimHTML = n => (n.claim_ips || []).length ? (n.claim_ips.length === 1 ? `<code>${esc(n.claim_ips[0])}</code>` : `<code>${esc(n.claim_ips[0])}</code> <span class="muted">${$t('等 {0} 个', [n.claim_ips.length])}</span>`) : ('<span class="muted">' + $t('未知（可用 --name + 认领码认领）') + '</span>');
 
 function showBatchCmd() {
   const tok = D.settings.reg_token;
@@ -282,10 +283,10 @@ function showBatchCmd() {
   const pend = (D.nodes || []).filter(n => n.pending);
   const noIP = pend.filter(n => !(n.claim_ips || []).length).length;
   dialog($t('批量安装命令'), `<p class="muted">${$t('同一条命令可在所有机器上执行（例如用其他面板的批量远程执行，或 SSH 批量下发），以 root 运行：')}</p><pre id="cmdText">${esc(cmd)}</pre>
-    <ul class="muted tight"><li>${$t('公网 IPv4/IPv6 与某个')}<b>${$t('待接入')}</b>${$t('节点的认领 IP 相同 → 绑定到该节点，保留名称、分组、计费和标签')}</li>
+    <ul class="muted tight"><li>${$t('连接来源 IPv4/IPv6 与某个')}<b>${$t('待接入')}</b>${$t('节点的认领 IP 相同 → 绑定到该节点，保留名称、分组、计费和标签')}</li>
     <li>${$t('否则在第一个分组「{0}」新建节点，以主机名命名；同一台机器重复执行不会重复创建', [esc(grpName(D.groups[0].name))])}</li>
-    <li>${$t('没有 IP 的待接入节点：在命令末尾加')} <code>${$t('--name \'节点名\'')}</code>${$t('（与后台名称完全一致）按名称认领')}</li></ul>
-    ${pend.length ? `<p class="${noIP ? 'warn' : 'muted'}">${$t('当前待接入 {0} 台{1}。', [pend.length, noIP ? `${$t('，其中 {0} 台没有已知 IP（只能按 --name 或单独的安装命令接入；也可在「编辑节点」里填写认领 IP）', [noIP])}` : ''])}</p>` : ''}
+    <li>${$t('没有 IP 的待接入节点：在命令末尾加')} <code>${$t('--name \'节点名\' --claim-code 认领码')}</code>${$t('（名称与后台完全一致，认领码见待接入列表）按名称认领')}</li></ul>
+    ${pend.length ? `<p class="${noIP ? 'warn' : 'muted'}">${$t('当前待接入 {0} 台{1}。', [pend.length, noIP ? `${$t('，其中 {0} 台没有已知 IP（只能按 --name + 认领码或单独的安装命令接入；也可在「编辑节点」里填写认领 IP）', [noIP])}` : ''])}</p>` : ''}
     <p class="muted">Docker:</p><pre>docker run -d --name liteprobe-agent --restart=always --net=host --pid=host -v /proc:/host/proc:ro -v /:/host/root:ro -v liteprobe-agent:/data -e LP_SERVER=${esc(D.base_url)} -e LP_TOKEN=${esc(tok)} -e LP_CONFIG=/data/agent.json -e LP_PROC=/host/proc -e LP_ROOT=/host/root ghcr.io/wdjiangdev/liteprobe agent</pre>
     <div class="acts"><button type="button" class="btn sm" id="resetReg">${$t('重置全局注册令牌')}</button><span class="muted">${$t('重置后旧命令失效，已接入的节点不受影响。')}</span></div>`,
     () => copy(cmd), $t('复制命令'));

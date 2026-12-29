@@ -156,15 +156,17 @@ func TestLocalAutoBackupKeepsN(t *testing.T) {
 }
 
 // Pending (待接入) nodes — created by earlier versions' import or by hand —
-// are claimed by public IP or --name through the registration token.
+// are claimed through the registration token by connection source IP, or by
+// --name plus the one-time claim code. Self-reported IPs/name alone never
+// claim (v0.2.18, audit high-5).
 func TestPendingClaim(t *testing.T) {
 	s, ts := newTestServer(t)
 	s.store.mu.Lock()
 	for _, n := range []*Node{
-		{ID: "tk", Name: "Tokyo ARM", Token: "t-tk", GroupID: "default", Pending: true, Price: -1, Tags: "500 Mbps<red>;长期", ClaimIPs: []string{"203.0.113.10"}},
-		{ID: "fra", Name: "Frankfurt", Token: "t-fra", GroupID: "default", Pending: true, ClaimIPs: []string{"2001:db8::30"}},
-		{ID: "odd", Name: "Odd Cycle", Token: "t-odd", GroupID: "default", Pending: true},
-		{ID: "hk", Name: "Hong Kong VPS", Token: "t-hk", GroupID: "default", Pending: true, ClaimIPs: []string{"198.51.100.20"}},
+		{ID: "tk", Name: "Tokyo ARM", Token: "t-tk", GroupID: "default", Pending: true, Price: -1, Tags: "500 Mbps<red>;长期", ClaimIPs: []string{"203.0.113.10"}, ClaimCode: "code-tk"},
+		{ID: "fra", Name: "Frankfurt", Token: "t-fra", GroupID: "default", Pending: true, ClaimIPs: []string{"2001:db8::30"}, ClaimCode: "code-fra"},
+		{ID: "odd", Name: "Odd Cycle", Token: "t-odd", GroupID: "default", Pending: true, ClaimCode: "code-odd"},
+		{ID: "hk", Name: "Hong Kong VPS", Token: "t-hk", GroupID: "default", Pending: true, ClaimIPs: []string{"198.51.100.20"}, ClaimCode: "code-hk"},
 	} {
 		s.store.D.Nodes = append(s.store.D.Nodes, n)
 	}
@@ -174,48 +176,61 @@ func TestPendingClaim(t *testing.T) {
 		pending[n.Name] = n
 	}
 
-	// pending nodes and their IPs never appear publicly
+	// pending nodes, their IPs and claim codes never appear publicly
 	resp, _ := http.Get(ts.URL + "/api/state")
 	pub, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if strings.Contains(string(pub), "Tokyo ARM") || strings.Contains(string(pub), "203.0.113.10") {
-		t.Fatal("pending node or claim IP leaked in public state")
+	if strings.Contains(string(pub), "Tokyo ARM") || strings.Contains(string(pub), "203.0.113.10") || strings.Contains(string(pub), "code-tk") {
+		t.Fatal("pending node, claim IP or claim code leaked in public state")
 	}
 
 	glob := s.store.D.Settings.RegToken
-	// 1) claim by public IPv4 reported by the agent
-	_, w := dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.2"})
-	tk := pending["Tokyo ARM"]
-	if w.NodeID != tk.ID || w.NodeToken != tk.Token || w.Name != "Tokyo ARM" {
-		t.Fatalf("claim by IPv4 failed: %+v", w)
+	auth := func(h proto.Hello, remote string) (*Node, string) {
+		h.Version = "0.2.18"
+		n, tok, why := s.authAgent(h, remote)
+		if n == nil {
+			t.Fatalf("auth failed: %s", why)
+		}
+		return n, tok
 	}
-	if tk.Pending || tk.Price != -1 || tk.Tags != "500 Mbps<red>;长期" {
+	// 1) claim by connection source IPv4 (self-reported address is ignored)
+	n, tok := auth(proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "192.0.2.1"}, "203.0.113.10")
+	tk := pending["Tokyo ARM"]
+	if n.ID != tk.ID || tok != tk.Token || n.Name != "Tokyo ARM" {
+		t.Fatalf("claim by source IPv4 failed: %+v", n)
+	}
+	if tk.Pending || tk.Price != -1 || tk.Tags != "500 Mbps<red>;长期" || tk.ClaimCode != "" {
 		t.Fatalf("claimed node lost metadata: %+v", tk)
 	}
-	// 2) claim by IPv6 written differently
-	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "fra", MachineID: "m-fra", IPv6: "2001:db8:0::30", Version: "0.2.2"})
-	if w.NodeID != pending["Frankfurt"].ID {
-		t.Fatalf("claim by IPv6 failed: %+v", w)
+	// 2) claim by source IPv6 written differently
+	if n, _ := auth(proto.Hello{Token: glob, Hostname: "fra", MachineID: "m-fra"}, "2001:db8:0::30"); n.ID != pending["Frankfurt"].ID {
+		t.Fatalf("claim by source IPv6 failed: %+v", n)
 	}
-	// 3) group token + exact --name fallback
+	// 3) group token + exact --name + one-time claim code
 	grp := s.store.D.Groups[0].RegToken
-	_, w = dialAgent(t, ts, proto.Hello{Token: grp, Hostname: "box", MachineID: "m-odd", IPv4: "192.0.2.99", Name: "Odd Cycle", Version: "0.2.2"})
-	if w.NodeID != pending["Odd Cycle"].ID {
-		t.Fatalf("claim by name failed: %+v", w)
+	if n, _ := auth(proto.Hello{Token: grp, Hostname: "box", MachineID: "m-odd", Name: "Odd Cycle"}, "192.0.2.99"); n.ID == pending["Odd Cycle"].ID {
+		t.Fatal("name-only claim succeeded without claim code")
+	}
+	if n, _ := auth(proto.Hello{Token: grp, Hostname: "box", MachineID: "m-odd2", Name: "Odd Cycle", ClaimCode: "code-odd"}, "192.0.2.99"); n.ID != pending["Odd Cycle"].ID {
+		t.Fatalf("claim by name+code failed: %+v", n)
 	}
 	// 4) no match → a new node (named by --name), pending ones untouched
 	before := len(s.store.D.Nodes)
-	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "other", MachineID: "m-other", IPv4: "192.0.2.50", Name: "Brand New", Version: "0.2.2"})
+	_, w := dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "other", MachineID: "m-other", IPv4: "192.0.2.50", Name: "Brand New", Version: "0.2.18"})
 	if len(s.store.D.Nodes) != before+1 || w.Name != "Brand New" || !pending["Hong Kong VPS"].Pending {
 		t.Fatalf("unmatched agent: %+v", w)
 	}
 	// 5) a claimed node is not claimed twice; the registration token never hands
-	// out a claimed node's token, even to the same machine id (v0.2.10)
-	if env := dialAgentEnv(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.2"}); env.T != proto.TypeError {
+	// out a claimed node's token, even to the same machine id (v0.2.10). The
+	// claimed node's Info.MachineID is set by the handshake in production;
+	// set it here as the handshake would have.
+	s.store.mu.Lock()
+	tk.Info.MachineID = "m-tokyo"
+	s.store.mu.Unlock()
+	if env := dialAgentEnv(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.18"}); env.T != proto.TypeError {
 		t.Fatalf("re-register with the registration token: %s %s", env.T, env.D)
 	}
-	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "impostor", MachineID: "m-x", IPv4: "203.0.113.10", Version: "0.2.2"})
-	if w.NodeID == tk.ID {
+	if n, _ := auth(proto.Hello{Token: glob, Hostname: "impostor", MachineID: "m-x", IPv4: "203.0.113.10"}, "203.0.113.10"); n.ID == tk.ID {
 		t.Fatal("claimed node claimed again")
 	}
 }

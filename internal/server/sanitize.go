@@ -138,6 +138,13 @@ func (d *Data) Sanitize() []string {
 			n.ResetDay = 1
 		}
 		n.NetsOverride = loadNets(n.NetsOverride)
+		if n.Pending {
+			if n.ClaimCode == "" {
+				n.ClaimCode = RandHex(4) // one-time code for name claiming
+			}
+		} else {
+			n.ClaimCode = "" // claimed nodes carry no claim code
+		}
 		nodes = append(nodes, n)
 	}
 	d.Nodes = nodes

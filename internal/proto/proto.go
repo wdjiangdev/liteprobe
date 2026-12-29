@@ -50,9 +50,13 @@ type Hello struct {
 	Virt      string `json:"virt"`
 	IPv4      string `json:"ipv4,omitempty"` // public addresses detected by the agent
 	IPv6      string `json:"ipv6,omitempty"`
-	// Name (optional, --name) names a newly registered node and is the
-	// fallback key for claiming a pending imported node with that exact name.
+	// Name (optional, --name) names a newly registered node. Together with
+	// ClaimCode it claims a pending imported node with that exact name.
 	Name string `json:"name,omitempty"`
+	// ClaimCode (optional, --claim-code) is the one-time code shown in the
+	// admin panel for a pending node; name claiming requires it, so a
+	// registration-token holder cannot claim a pending node by name alone.
+	ClaimCode string `json:"claim_code,omitempty"`
 }
 
 // Welcome tells the agent its node id; NodeToken is set when the agent

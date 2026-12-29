@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -176,6 +177,13 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 
 	s.store.mu.Lock()
 	n := s.store.node(node.ID)
+	if n == nil { // deleted, or data swapped by a backup restore, mid-handshake
+		s.store.mu.Unlock()
+		log.Printf("agent handshake aborted: node %s gone during handshake (from %s)", node.ID, remote)
+		close(c.closed)
+		ws.Close()
+		return
+	}
 	oldIP := n.Info.IPv4 + n.Info.IPv6
 	n.Info = proto2info(hello, n.Info)
 	fillRemote(&n.Info, remote)
@@ -200,6 +208,22 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	c.push(proto.TypeWelcome, proto.Welcome{NodeID: node.ID, NodeToken: newToken, Name: name, Heartbeat: true})
 	c.push(proto.TypeConfig, s.agentConfig(node.ID))
 
+	// Register under the store write lock (lock order store.mu -> s.mu):
+	// node deletion removes the node under store.mu and only then purges
+	// runtime state, and restoreLive swaps the data under store.mu before
+	// dropping connections. Holding store.mu across the existence check +
+	// rt registration makes the two orders safe — either we register first
+	// and purge/restore closes this connection, or the node is already
+	// gone and we abort instead of leaving a zombie connection whose
+	// reports would rebuild a deleted node's history.
+	s.store.mu.Lock()
+	if s.store.node(node.ID) == nil {
+		s.store.mu.Unlock()
+		log.Printf("agent handshake aborted: node %s gone before registration (from %s)", node.ID, remote)
+		close(c.closed)
+		ws.Close()
+		return
+	}
 	s.mu.Lock()
 	rt := s.rt[node.ID]
 	if rt == nil {
@@ -212,6 +236,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	rt.conn = c
 	rt.connectedAt = time.Now().Unix()
 	s.mu.Unlock()
+	s.store.mu.Unlock()
 	log.Printf("agent connected: %s (%s) v%s from %s", name, node.ID, hello.Version, remote)
 	s.maybeUpdate(c, hello.Version)
 	if newToken != "" {
@@ -321,9 +346,12 @@ const errMachineTaken = "this machine is already registered as a node; reinstall
 
 // authAgent resolves a node token, or registers a machine from a registration
 // token (global or group). A registration token only creates new nodes or
-// claims pending (待接入) ones: same machine id on a pending node → claim a
-// pending node by public IP → claim one by exact --name → create a new node.
-// A machine id that belongs to an already claimed node is refused.
+// claims pending (待接入) ones: claim by connection source IP → claim by
+// exact --name plus the node's one-time claim code → create a new node.
+// Self-reported identity (machine id, reported IPs, name alone) never claims
+// anything: any holder of the shared registration token could forge it and
+// walk away with a pending node's own token. A machine id that belongs to an
+// already claimed node is refused.
 func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string, string) {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
@@ -339,22 +367,14 @@ func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string, string)
 	}
 	if h.MachineID != "" {
 		for _, n := range s.store.D.Nodes {
-			if n.Info.MachineID != h.MachineID {
-				continue
-			}
-			if !n.Pending {
+			if n.Info.MachineID == h.MachineID && !n.Pending {
 				log.Printf("refused registration of %s from %s: machine id belongs to node %s (%s)", h.Hostname, remote, n.Name, n.ID)
 				return nil, "", errMachineTaken
 			}
-			if h.Token != s.store.D.Settings.RegToken && n.GroupID != g.ID {
-				continue // a group token only claims pending nodes of its own group
-			}
-			n.Pending = false
-			log.Printf("node %s (%s) claimed by agent %s via machine id", n.Name, n.ID, h.Hostname)
-			return n, n.Token, ""
 		}
 	}
-	if n := s.store.claimPending(h, remote); n != nil {
+	global := h.Token == s.store.D.Settings.RegToken
+	if n := s.store.claimPending(h, remote, g.ID, global); n != nil {
 		return n, n.Token, ""
 	}
 	name := strings.TrimSpace(h.Name)
@@ -370,51 +390,55 @@ func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string, string)
 	return n, n.Token, ""
 }
 
-// claimPending binds a registering agent to a pending imported node whose known
-// public IP matches the agent's (reported or connection) address, or whose name
-// equals --name. Caller holds the store write lock.
-func (s *Store) claimPending(h proto.Hello, remote string) *Node {
-	var mine []string
-	for _, ip := range normIPs([]string{h.IPv4, h.IPv6, remote}) {
-		if p := net.ParseIP(ip); p != nil && !p.IsLoopback() && !p.IsPrivate() && !p.IsUnspecified() {
-			mine = append(mine, ip)
-		}
+// claimPending binds a registering agent to a pending imported node. Only two
+// proofs are accepted: the connection's source address (remote, already
+// resolved through trusted proxies) matching a known claim IP, or the exact
+// --name together with the node's one-time claim code from the admin panel.
+// A group registration token only claims pending nodes of its own group; the
+// global token claims any. Caller holds the store write lock.
+func (s *Store) claimPending(h proto.Hello, remote, groupID string, global bool) *Node {
+	eligible := func(n *Node) bool {
+		return n.Pending && (global || n.GroupID == groupID)
 	}
 	claim := func(n *Node, how string) *Node {
 		n.Pending = false
+		n.ClaimCode = "" // one-time: spent on claim
 		log.Printf("node %s (%s) claimed by agent %s via %s", n.Name, n.ID, h.Hostname, how)
 		return n
 	}
 	// An address is only used when exactly one node lists it as a claim IP and
 	// no connected node already reports it. Addresses shared by several machines
 	// (NAT boxes behind one IPv4, or a sibling that was already claimed) are
-	// ambiguous and never claim anything; IPv6 is tried first since it is usually unique.
-	owners := map[string][]*Node{}
-	taken := map[string]bool{}
-	for _, n := range s.D.Nodes {
-		for _, ip := range normIPs(n.ClaimIPs) {
-			owners[ip] = append(owners[ip], n)
-		}
-		if !n.Pending {
-			for _, ip := range normIPs([]string{n.Info.IPv4, n.Info.IPv6}) {
-				taken[ip] = true
-			}
-		}
-	}
-	for _, v6 := range []bool{true, false} {
-		for _, ip := range mine {
-			if (net.ParseIP(ip).To4() == nil) != v6 || taken[ip] {
-				continue
-			}
-			if o := owners[ip]; len(o) == 1 && o[0].Pending {
-				return claim(o[0], "IP")
-			}
-		}
-	}
-	if name := strings.TrimSpace(h.Name); name != "" {
+	// ambiguous and never claim anything.
+	if p := net.ParseIP(remote); p != nil && !p.IsLoopback() && !p.IsPrivate() && !p.IsUnspecified() {
+		ip := normIPs([]string{remote})[0]
+		var owner *Node
+		owners := 0
+		taken := false
 		for _, n := range s.D.Nodes {
-			if n.Pending && strings.TrimSpace(n.Name) == name {
-				return claim(n, "name")
+			for _, cip := range normIPs(n.ClaimIPs) {
+				if cip == ip {
+					owners++
+					owner = n
+				}
+			}
+			if !n.Pending {
+				for _, rip := range normIPs([]string{n.Info.IPv4, n.Info.IPv6}) {
+					if rip == ip {
+						taken = true
+					}
+				}
+			}
+		}
+		if owners == 1 && !taken && eligible(owner) {
+			return claim(owner, "source IP")
+		}
+	}
+	if name := strings.TrimSpace(h.Name); name != "" && h.ClaimCode != "" {
+		for _, n := range s.D.Nodes {
+			if eligible(n) && strings.TrimSpace(n.Name) == name && n.ClaimCode != "" &&
+				subtle.ConstantTimeCompare([]byte(h.ClaimCode), []byte(n.ClaimCode)) == 1 {
+				return claim(n, "name+claim code")
 			}
 		}
 	}
@@ -435,6 +459,10 @@ func (s *Server) onReport(id string, rep *proto.Report) {
 	now := time.Now()
 	ts := now.Unix() // history uses the server's receive time, never the agent clock
 	s.store.mu.RLock()
+	if s.store.node(id) == nil {
+		s.store.mu.RUnlock()
+		return // node deleted: never rebuild its history
+	}
 	if n := s.store.node(id); n != nil {
 		if n.NoNets {
 			rep.Nets = nil // carrier probes are off for this node: keep no stale values or history
@@ -525,6 +553,10 @@ func (s *Server) onTaskResults(nodeID string, res []proto.TaskResult) {
 	}
 	svc, ping := map[string]bool{}, map[string]bool{}
 	s.store.mu.RLock()
+	if s.store.node(nodeID) == nil {
+		s.store.mu.RUnlock()
+		return // node deleted: drop its results, write no history
+	}
 	for _, sv := range s.store.D.Services {
 		if contains(sv.Runners, nodeID) {
 			svc[sv.ID] = true
