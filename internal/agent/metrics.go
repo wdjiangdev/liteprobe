@@ -18,7 +18,8 @@ import (
 type Collector struct {
 	Proc   string // procfs root, default /proc
 	Root   string // filesystem root for disk usage, default /
-	cgroup bool   // use cgroup numbers (container without host /proc)
+	cgroup bool   // use cgroup CPU numbers (container without host /proc, CPU quota set)
+	cgMem  bool   // use cgroup memory numbers (container with a memory limit below host total)
 
 	lastTotal, lastIdle uint64
 	lastCgUsage         uint64
@@ -39,6 +40,7 @@ func NewCollector(proc, root string) *Collector {
 	if proc == "/proc" && inContainer() {
 		if lim := cgMemLimit(); lim > 0 && lim < c.memTotalHost() {
 			c.cgroup = true
+			c.cgMem = true
 		}
 		if q := cgCPUQuota(); q > 0 {
 			c.cgroup = true
@@ -302,25 +304,69 @@ func (c *Collector) connCount(file string) int {
 
 var diskFS = map[string]bool{"ext2": true, "ext3": true, "ext4": true, "xfs": true, "btrfs": true, "zfs": true, "f2fs": true, "reiserfs": true, "jfs": true, "bcachefs": true, "vfat": false}
 
-// disk sums real filesystems (deduplicated by device); falls back to Root.
+// disk sums real filesystems (deduplicated by device). With a host root
+// mounted into a container (Root != "/"), the host's mount table is read from
+// Proc/1/mounts and every mount is statted under Root. ZFS datasets share
+// their pool's free space, so it is counted once per pool.
 func (c *Collector) disk() (total, used uint64) {
-	seen := map[string]bool{}
-	if c.Root == "/" {
-		for _, l := range strings.Split(readStr("/proc/self/mounts"), "\n") {
-			f := strings.Fields(l)
-			if len(f) < 3 || !diskFS[f[2]] || seen[f[0]] {
-				continue
-			}
-			seen[f[0]] = true
-			t, u := statfs(f[1])
-			total += t
-			used += u
-		}
+	mounts, prefix := readStr("/proc/self/mounts"), ""
+	if c.Root != "/" {
+		prefix = strings.TrimRight(c.Root, "/")
+		mounts = readStr(c.p("1", "mounts"))
 	}
+	total, used = sumMounts(mounts, func(mp string) (uint64, uint64) { return statfs(prefix + mp) })
 	if total == 0 {
 		return statfs(c.Root)
 	}
 	return
+}
+
+func sumMounts(mounts string, stat func(string) (uint64, uint64)) (total, used uint64) {
+	seen := map[string]bool{}
+	poolFree := map[string]uint64{}
+	for _, l := range strings.Split(mounts, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 3 || !diskFS[f[2]] || seen[f[0]] {
+			continue
+		}
+		seen[f[0]] = true
+		t, u := stat(unescapeMount(f[1]))
+		if t == 0 {
+			continue
+		}
+		if f[2] == "zfs" {
+			pool, _, _ := strings.Cut(f[0], "/")
+			used += u
+			total += u
+			if free := t - u; free > poolFree[pool] {
+				total += free - poolFree[pool]
+				poolFree[pool] = free
+			}
+			continue
+		}
+		total += t
+		used += u
+	}
+	return
+}
+
+// unescapeMount decodes the octal escapes (\040 for space) used in mounts.
+func unescapeMount(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if v, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 func statfs(p string) (total, used uint64) {
@@ -367,11 +413,13 @@ func (c *Collector) Collect() *proto.Report {
 	if r.SwapTotal > m["SwapFree"] {
 		r.SwapUsed = r.SwapTotal - m["SwapFree"]
 	}
-	if c.cgroup {
+	// Only switch memory to cgroup figures when a memory limit is set; with a
+	// CPU-only quota, container usage against host total would be inconsistent.
+	if c.cgMem {
 		if lim := cgMemLimit(); lim > 0 && lim < r.MemTotal {
 			r.MemTotal = lim
+			r.MemUsed = cgMemUsage()
 		}
-		r.MemUsed = cgMemUsage()
 	}
 	r.DiskTotal, r.DiskUsed = c.disk()
 	now := time.Now()
