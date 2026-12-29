@@ -1,5 +1,24 @@
 # 更新日志
 
+## v0.2.12 - 2026-12-29
+
+English: Alert and data accuracy: online status needs fresh reports, stale service results become unknown, deleting a node clears its alerts; traffic periods split at the boundary and are recomputed (not zeroed) when the reset day or timezone changes, virtual interfaces excluded; agent data limits and server-side timestamps; bounded offline backlog replayed in batches; TOTP replay fix and password-protected 2FA binding; content-hashed assets, a stricter service worker and a Content-Security-Policy.
+
+- **告警：在线按上报新鲜度判断**。Agent 连着但超过 10 倍上报间隔（至少 30 秒）没有上报，就算离线：首页/详情/仪表盘显示离线并按离线规则告警（之前 WebSocket 不断就一直显示在线）
+- **告警：服务检测结果过期**。某检测点 3 个检测间隔 + 1 分钟没有新结果（节点离线、Agent 停止或已不在检测点里），该检测点状态为「未知」（首页灰色，不计入正常/故障）；之前处于故障告警的会以「状态未知（已停止上报检测结果）」结束，不再一直卡在故障。过期按服务端收到时间判断，Agent 时钟偏差不影响
+- **告警：删除节点清理干净**。删除（含批量删除）节点时一并清除它的告警状态、仪表盘/通知页里的相关事件、作为检测点的服务结果与历史、延迟任务结果，并把它从服务检测点和延迟任务来源里移除；alert_state.json 立即更新（之前服务故障告警会残留且一直显示）
+- **流量：跨周期增量按时间拆分**。一次上报的增量跨过重置时刻（例如 Agent 离线多时后重连）时，只把重置之后那部分按时间比例计入新周期，不再整段算进新周期
+- **流量：改重置日 / 时区不再清零**。修改节点重置日或站点时区后，按历史网速数据重算本期：新周期起点更晚就扣掉中间那段，更早就补上那段（精度取决于历史保留：1 天内按分钟，更早按 15 分钟）；自然到期重置仍从 0 开始。已有数据第一次运行时只记录当前设置，不做重算，本期数值保持不变
+- **流量：默认排除更多虚拟网卡**。Agent 统计流量时额外跳过 bond/team、VLAN（vlan*、eth0.100 这类）、ppp、ifb、gre/sit/ipip/vxlan 等隧道、macvlan/ipvlan 等接口，避免与物理网卡重复计数；v0.2.5 的 fanout `fov*` 规则和「网卡消失不重复累加」逻辑保持不变。升级后若某台机器的汇总计数因此变小，服务端按「网卡变动」处理，不会多算也不会清零
+- **Agent 数据限制**。服务端只接受节点被配置的三网 key（最多 16 个，同 key 只取一次）和分配给该节点的服务检测 / 延迟任务 ID，每帧最多 1000 条结果；结果时间戳以服务端为准：未来时间改为收到时间，超过 24 小时的丢弃，回放的旧结果不会覆盖较新的状态；历史里迟到的数据只会填补空白分钟，不会打乱正在汇总的那一分钟或覆盖已有数据
+- **Agent 离线积压**。断线期间检测结果最多保留 2000 条（超出丢最旧），重连后按时间顺序分批回放（每帧 ≤200 条且 ≤256 KB，远低于 1 MB 读取上限，之前一次性发送可能超限导致断线并丢掉整批）；发送失败的批次放回队列不再丢失；修复旧会话的上报协程可能在新连接握手前抢先写入的竞争
+- **安全：TOTP 防重放**。验证码校验与「已用时间步」更新改为同一把锁内完成，同一个验证码不能被两个并发登录同时使用；更早的时间步同样拒绝
+- **安全：开启 / 重新绑定两步验证需要管理员密码**（与关闭一致），仅凭会话无法替换验证器；后台开启界面新增密码框
+- **缓存：静态资源按内容哈希**。页面引用的 CSS/JS 地址带内容哈希（`/app.css?v=<hash>`），只有当前哈希才长期缓存，旧/未知参数一律需重新验证，新 HTML 不会再配上旧 JS
+- **缓存：Service Worker v17**。不再缓存 `/admin`、带分享参数的链接、`/api`、`/sw.js`；首页和节点页网络优先、离线时回退（每页一条，忽略参数）；静态资源只按精确的哈希地址缓存；缓存最多 40 条，旧 v16 缓存激活时删除
+- **安全：基础 CSP**。所有页面带 `Content-Security-Policy`（只允许本站脚本、无内联脚本/eval，允许内联样式，图片允许 https/data 以兼容自定义图标）；若在「站点」里设置了自定义页头/页脚 HTML，公开页面会放宽为允许内联和 https 脚本/样式/iframe，后台始终是严格策略。HSTS 交给 Cloudflare，未添加
+- 测试里的 Docker 内网地址示例换成中性占位地址；新增测试：上报超时离线告警、服务结果过期、删除节点清理、流量拆分/重算/虚拟网卡、Agent 数据限制与时间戳、离线积压与分批、TOTP 并发重放与绑定密码、哈希资源/缓存头/CSP、历史迟到数据
+
 ## v0.2.11 - 2026-12-29
 
 English: Safer installs and upgrades (SHA256SUMS verification, https-only mirrors, upgrade-server keeps settings with backup, health check and auto rollback), agent self-update with automatic rollback, no Docker `latest` for prereleases, configurable best-lines loss threshold, and an English home-card layout fix.
