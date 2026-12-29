@@ -256,3 +256,34 @@ func TestLegacyKomariFieldsLoad(t *testing.T) {
 		t.Fatalf("fields not preserved on save: %+v", n)
 	}
 }
+
+// A manual backup the same day neither counts as the automatic one nor
+// pushes automatic backups out of their rotation.
+func TestManualBackupSeparateFromAuto(t *testing.T) {
+	s, _ := newTestServer(t)
+	dir := s.backupDir()
+	os.MkdirAll(dir, 0700)
+	now := time.Now().In(s.tz())
+	if now.Hour() < 4 {
+		now = now.Add(5 * time.Hour)
+	}
+	os.WriteFile(filepath.Join(dir, "liteprobe-backup-"+now.Format("20060102")+"-0001-manual.tar.gz"), []byte("x"), 0600)
+	os.WriteFile(filepath.Join(dir, "liteprobe-backup-20200101-0400.tar.gz"), []byte("x"), 0600)
+	s.store.D.Settings.AutoBackup = true
+	s.store.D.Settings.AutoBackupKeep = 1
+	s.maybeAutoBackup(now)
+	auto, manual := 0, 0
+	for _, b := range s.localBackups() {
+		if isManualBackup(b.Name) {
+			manual++
+		} else {
+			auto++
+			if b.Name == "liteprobe-backup-20200101-0400.tar.gz" {
+				t.Fatal("old auto backup should be rotated out")
+			}
+		}
+	}
+	if auto != 1 || manual != 1 {
+		t.Fatalf("auto=%d manual=%d", auto, manual)
+	}
+}

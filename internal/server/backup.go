@@ -373,12 +373,22 @@ func (s *Server) restoreLive(b *Backup) (string, error) {
 
 // ---------- local auto backup ----------
 
-var autoBackupRe = regexp.MustCompile(`^liteprobe-backup-\d{8}-\d{4}\.tar\.gz$`)
+// Automatic backups are liteprobe-backup-YYYYMMDD-HHMM.tar.gz; ones made with
+// "backup now" carry a -manual suffix so they neither count as the day's
+// automatic backup nor push automatic ones out of the rotation.
+var autoBackupRe = regexp.MustCompile(`^liteprobe-backup-\d{8}-\d{4}(-manual)?\.tar\.gz$`)
+
+func isManualBackup(name string) bool { return strings.HasSuffix(name, "-manual.tar.gz") }
 
 func (s *Server) backupDir() string { return filepath.Join(s.opt.DataDir, "backups") }
 
-// WriteLocalBackup saves a backup into <data>/backups and prunes to keep newest N.
+// WriteLocalBackup saves a backup into <data>/backups and prunes to keep the
+// newest N of the same kind (automatic or manual).
 func (s *Server) WriteLocalBackup(withHist bool, keep int) (string, error) {
+	return s.writeLocalBackup(withHist, keep, false)
+}
+
+func (s *Server) writeLocalBackup(withHist bool, keep int, manual bool) (string, error) {
 	data, hist, err := s.snapshot(withHist)
 	if err != nil {
 		return "", err
@@ -392,6 +402,9 @@ func (s *Server) WriteLocalBackup(withHist bool, keep int) (string, error) {
 		return "", err
 	}
 	name := BackupName(time.Now(), s.tz())
+	if manual {
+		name = strings.TrimSuffix(name, ".tar.gz") + "-manual.tar.gz"
+	}
 	if err := fsutil.WriteAtomic(filepath.Join(dir, name), buf.Bytes(), 0600); err != nil {
 		return "", err
 	}
@@ -399,9 +412,14 @@ func (s *Server) WriteLocalBackup(withHist bool, keep int) (string, error) {
 	if keep < 1 {
 		keep = 7
 	}
-	list := s.localBackups()
-	for i := keep; i < len(list); i++ {
-		os.Remove(filepath.Join(dir, list[i].Name))
+	n := 0
+	for _, b := range s.localBackups() {
+		if isManualBackup(b.Name) != manual {
+			continue
+		}
+		if n++; n > keep {
+			os.Remove(filepath.Join(dir, b.Name))
+		}
 	}
 	return name, nil
 }
@@ -441,8 +459,13 @@ func (s *Server) maybeAutoBackup(now time.Time) {
 		return
 	}
 	today := n.Format("20060102")
-	if list := s.localBackups(); len(list) > 0 && strings.HasPrefix(list[0].Name, "liteprobe-backup-"+today) {
-		return
+	for _, b := range s.localBackups() {
+		if !isManualBackup(b.Name) {
+			if strings.HasPrefix(b.Name, "liteprobe-backup-"+today) {
+				return
+			}
+			break
+		}
 	}
 	if name, err := s.WriteLocalBackup(withHist, keep); err != nil {
 		log.Printf("自动备份失败：%v", err)
@@ -459,7 +482,7 @@ func (s *Server) handleLocalBackupNow(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.RLock()
 	keep, withHist := s.store.D.Settings.AutoBackupKeep, !s.store.D.Settings.AutoBackupNoHist
 	s.store.mu.RUnlock()
-	name, err := s.WriteLocalBackup(withHist, keep)
+	name, err := s.writeLocalBackup(withHist, keep, true)
 	if err != nil {
 		httpErr(w, 500, err.Error())
 		return
