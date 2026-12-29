@@ -148,6 +148,7 @@ func ReadBackup(r io.Reader) (*Backup, error) {
 	if err := json.Unmarshal(b.Data, &b.D); err != nil {
 		return nil, fmt.Errorf("data.json 无法解析：%v", err)
 	}
+	b.D.Sanitize() // drop null entries, make ids/tokens unique; LoadStore repeats it on the written file
 	if b.D.Settings.AdminHash == "" && len(b.D.Nodes) == 0 && len(b.D.Groups) == 0 {
 		return nil, errors.New("data.json 内容为空")
 	}

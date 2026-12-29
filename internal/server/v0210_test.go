@@ -1,8 +1,12 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -238,5 +242,96 @@ func TestPasswordLengthLimit(t *testing.T) {
 	}
 	if s.store.D.Settings.AdminHash != before || before == "" {
 		t.Fatal("hash changed or empty")
+	}
+}
+
+const hostileData = `{"settings":{"admin_hash":"x","reg_token":"dup","alert":{"rules":{"cpu":null,"bogus":null},"channels":[null,{"id":"","type":"webhook"},{"id":"","type":"webhook"}]},
+ "shares":[null,{"token":""}],"nets":[{"key":"ct","host":""},{"key":"cu","name":"联通","host":"example.com","port":80}]},
+ "groups":[null,{"id":"g","name":"A","reg_token":"dup"},{"id":"g","name":"B"}],
+ "nodes":[null,{"id":"n1","name":"one","token":"t"},{"id":"n1","name":"two","token":"t","currency":"<img src=x onerror=alert(1)>","cycle":"<b>","expire":"soon","country":"<x>"},{"name":"","token":""}],
+ "services":[null,{"id":"s"},{"id":"s"}],"ping_tasks":[null,{}],"sessions":[null,{"id":"short"}]}`
+
+func TestSanitizeHostileData(t *testing.T) {
+	var d Data
+	if err := json.Unmarshal([]byte(hostileData), &d); err != nil {
+		t.Fatal(err)
+	}
+	fixes := d.Sanitize()
+	if len(fixes) == 0 {
+		t.Fatal("no fixes reported")
+	}
+	if len(d.Groups) != 2 || d.Groups[0].ID == d.Groups[1].ID || d.Groups[0].RegToken == "dup" {
+		t.Fatalf("groups: %+v %+v", d.Groups[0], d.Groups[1])
+	}
+	if len(d.Nodes) != 3 {
+		t.Fatalf("nodes: %d", len(d.Nodes))
+	}
+	ids, toks := map[string]bool{}, map[string]bool{}
+	for _, n := range d.Nodes {
+		if n.ID == "" || ids[n.ID] || n.Token == "" || toks[n.Token] || n.Name == "" {
+			t.Fatalf("node not repaired: %+v", n)
+		}
+		ids[n.ID], toks[n.Token] = true, true
+	}
+	two := d.Nodes[1]
+	if two.Currency != "" || two.Cycle != "" || two.Expire != "" || two.Country != "" {
+		t.Fatalf("free text kept: %+v", two)
+	}
+	if len(d.Services) != 2 || d.Services[0].ID == d.Services[1].ID || len(d.PingTasks) != 1 || d.PingTasks[0].ID == "" || len(d.Sessions) != 0 || len(d.Settings.Shares) != 0 {
+		t.Fatal("services/pings/sessions/shares")
+	}
+	if len(d.Settings.Alert.Channels) != 2 || d.Settings.Alert.Channels[0].ID == d.Settings.Alert.Channels[1].ID || d.Settings.Alert.Rules["cpu"] != nil {
+		t.Fatal("alert")
+	}
+	if _, ok := d.Settings.Alert.Rules["cpu"]; ok {
+		t.Fatal("null rule kept")
+	}
+	if len(d.Settings.Nets) != 1 {
+		t.Fatalf("nets: %+v", d.Settings.Nets)
+	}
+}
+
+// Hostile data on disk and in a backup must load without panicking.
+func TestHostileDataLoadsAndImports(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "data.json"), []byte(hostileData), 0600)
+	s, err := New(Options{DataDir: dir, Version: "0.2.10", Web: fstest.MapFS{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	for _, p := range []string{"/api/state", "/api/v1/nodes"} {
+		r, err := http.Get(ts.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+	}
+	s.evalAlerts(time.Now())
+	s.pushConfigAll()
+
+	// import the same data as a backup through the API
+	_, ts2 := newTestServer(t)
+	adm, _, _ := login(t, ts2, "x", "secret-pass", "")
+	var buf bytes.Buffer
+	if err := WriteBackup(&buf, "0.2.10", []byte(hostileData), nil); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("POST", ts2.URL+"/api/admin/restore", &buf)
+	req.Header.Set("X-LP", "1")
+	for _, c := range adm.ck {
+		req.AddCookie(c)
+	}
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != 200 {
+		t.Fatalf("restore status %d", r.StatusCode)
+	}
+	if st, _ := adm.do("GET", "/api/admin/data", nil); st != 200 {
+		t.Fatalf("admin data after restore: %d", st)
 	}
 }

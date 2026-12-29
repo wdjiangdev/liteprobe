@@ -267,6 +267,9 @@ func LoadStore(path string) (*Store, error) {
 			log.Printf("警告：数据文件 %s 损坏（%v）且无可用备份，已移到 %s 并以空配置启动；请用 `liteprobe passwd` 重设管理员密码", path, err, aside)
 		}
 	}
+	for _, f := range s.D.Sanitize() {
+		log.Printf("数据修复：%s", f)
+	}
 	st := &s.D.Settings
 	if st.SessionSecret == "" {
 		st.SessionSecret = RandHex(32)
