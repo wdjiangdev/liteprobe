@@ -27,6 +27,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           body_path: notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/liteprobe-linux-amd64
             dist/liteprobe-linux-arm64
@@ -40,13 +41,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: v
-        run: echo "v=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        # `latest` only for a stable tag push (vX.Y.Z without '-'); manual runs and
+        # prerelease tags (v0.3.0-rc1) push just their own version tag.
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          img="ghcr.io/${{ github.repository_owner }}/liteprobe"
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          tags="$img:$v"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "tag" ] && [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            tags="$tags,$img:latest"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: VERSION=${{ steps.v.outputs.v }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/liteprobe:latest
-            ghcr.io/${{ github.repository_owner }}/liteprobe:${{ steps.v.outputs.v }}
+          tags: ${{ steps.v.outputs.tags }}
