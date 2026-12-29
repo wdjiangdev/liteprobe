@@ -411,6 +411,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	var cpus, mems, traffic []dashNode
 	var nets, cands []dashNet
 	order := append([]NetTarget(nil), s.store.D.Settings.Nets...)
+	maxLoss := s.store.D.Settings.BestLossThreshold()
 	var in24, out24 float64
 	for _, n := range s.store.D.Nodes {
 		if n.Pending {
@@ -454,7 +455,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			mems = append(mems, dashNode{ID: n.ID, Name: n.Name, Country: cc, Value: float64(v.Report.MemUsed) * 100 / float64(v.Report.MemTotal)})
 		}
 		for _, nv := range v.Nets {
-			if nv.Avg >= 0 {
+			if nv.Avg >= 0 || nv.Loss > 0 {
 				cands = append(cands, dashNet{n.ID, n.Name, cc, nv.Key, nv.Name, nv.Avg, nv.Loss})
 			}
 			if nv.Avg >= 0 || nv.Loss > 0 {
@@ -498,7 +499,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := json.Marshal(map[string]any{"ok": true, "total": total, "online": on, "offline": total - on, "pending": pend, "hidden": hidden,
 		"expiring": expiring, "traffic_in": in24, "traffic_out": out24, "traffic_top": top(traffic, 5),
-		"cpu_top": top(cpus, 5), "mem_top": top(mems, 5), "nets": netOut, "best": BestLines(cands, order, 5, 5), "events": events})
+		"cpu_top": top(cpus, 5), "mem_top": top(mems, 5), "nets": netOut, "best": BestLines(cands, order, 5, maxLoss), "best_max_loss": maxLoss, "events": events})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Write(b)
 }
@@ -511,8 +512,11 @@ type BestLine struct {
 }
 
 // BestLines returns, per network (global targets in their configured order and
-// names, then keys only used by per-node overrides), the k online nodes with the
-// lowest recent average latency whose loss is below maxLoss percent.
+// names, then keys only used by per-node overrides), up to k online nodes:
+// first those whose loss is below maxLoss percent, by lowest recent average
+// latency; when fewer than k qualify, the rest is filled from the remaining
+// nodes by lowest loss, then latency (timeouts last), each marked "over".
+// Candidates with neither a latency nor any loss (no data yet) are ignored.
 func BestLines(cands []dashNet, order []NetTarget, k int, maxLoss float64) []BestLine {
 	by := map[string][]dashNet{}
 	var keys []string
@@ -526,7 +530,7 @@ func BestLines(cands []dashNet, order []NetTarget, k int, maxLoss float64) []Bes
 		}
 	}
 	for _, c := range cands {
-		if c.Avg < 0 || c.Loss >= maxLoss {
+		if c.Avg < 0 && c.Loss <= 0 {
 			continue
 		}
 		if _, ok := names[c.Key]; !ok {
@@ -535,24 +539,57 @@ func BestLines(cands []dashNet, order []NetTarget, k int, maxLoss float64) []Bes
 		}
 		by[c.Key] = append(by[c.Key], c)
 	}
+	lat := func(x dashNet) float64 {
+		if x.Avg < 0 {
+			return math.MaxFloat64
+		}
+		return x.Avg
+	}
 	out := []BestLine{}
 	for _, key := range keys {
 		l := by[key]
 		if len(l) == 0 && !configured[key] {
 			continue
 		}
-		sort.SliceStable(l, func(i, j int) bool {
-			if l[i].Avg != l[j].Avg {
-				return l[i].Avg < l[j].Avg
-			}
-			return l[i].Loss < l[j].Loss
-		})
-		if len(l) > k {
-			l = l[:k]
-		}
-		bl := BestLine{Key: key, Line: names[key], Nodes: []map[string]any{}}
+		var good, rest []dashNet
 		for _, x := range l {
-			bl.Nodes = append(bl.Nodes, map[string]any{"id": x.ID, "name": x.Name, "country": x.Country, "avg": x.Avg, "loss": x.Loss})
+			if x.Avg >= 0 && x.Loss < maxLoss {
+				good = append(good, x)
+			} else {
+				rest = append(rest, x)
+			}
+		}
+		sort.SliceStable(good, func(i, j int) bool {
+			if good[i].Avg != good[j].Avg {
+				return good[i].Avg < good[j].Avg
+			}
+			return good[i].Loss < good[j].Loss
+		})
+		sort.SliceStable(rest, func(i, j int) bool {
+			if rest[i].Loss != rest[j].Loss {
+				return rest[i].Loss < rest[j].Loss
+			}
+			return lat(rest[i]) < lat(rest[j])
+		})
+		bl := BestLine{Key: key, Line: names[key], Nodes: []map[string]any{}}
+		add := func(x dashNet, over bool) {
+			m := map[string]any{"id": x.ID, "name": x.Name, "country": x.Country, "avg": x.Avg, "loss": x.Loss}
+			if over {
+				m["over"] = true
+			}
+			bl.Nodes = append(bl.Nodes, m)
+		}
+		for _, x := range good {
+			if len(bl.Nodes) >= k {
+				break
+			}
+			add(x, false)
+		}
+		for _, x := range rest {
+			if len(bl.Nodes) >= k {
+				break
+			}
+			add(x, true)
 		}
 		out = append(out, bl)
 	}

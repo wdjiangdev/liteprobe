@@ -77,6 +77,9 @@ type Settings struct {
 	Nets           []NetTarget `json:"nets"`
 	APIToken       string      `json:"api_token"` // optional token for /api/v1
 	AutoUpdate     bool        `json:"auto_update"`
+	// BestMaxLoss is the loss (%) below which a node counts for the dashboard's
+	// best carrier lines; 0 = default (10).
+	BestMaxLoss float64 `json:"best_max_loss"`
 	// NoGeo disables the automatic country lookup. Inverted (zero value = on) so
 	// that a reset or hand-rebuilt data.json still gets flags automatically.
 	NoGeo bool          `json:"no_geo"`
@@ -394,4 +397,15 @@ func (s *Store) netsFor(n *Node) []NetTarget {
 		return n.NetsOverride
 	}
 	return s.D.Settings.Nets
+}
+
+// DefaultBestMaxLoss is the dashboard best-lines loss threshold (%) when unset.
+const DefaultBestMaxLoss = 10
+
+// BestLossThreshold is the effective best-lines loss threshold in percent.
+func (st *Settings) BestLossThreshold() float64 {
+	if st.BestMaxLoss <= 0 || st.BestMaxLoss > 100 {
+		return DefaultBestMaxLoss
+	}
+	return st.BestMaxLoss
 }

@@ -581,6 +581,10 @@ a.stat[href]:hover{border-color:var(--accent)}
 .rk-name .nm{font-weight:500}
 .rk-x{display:flex;gap:6px;align-items:center;flex:none;font-size:12px}
 .rk-v{margin-left:auto;flex:none;text-align:right;white-space:nowrap}
+.rk-over .rk-name,.rk-over .rk-v{opacity:.72}
+.rk-over .rk-i{color:var(--warn)}
+.rk:not(.rk-over)+.rk-over{border-top:1px solid color-mix(in srgb,var(--warn) 45%,transparent)}
+.rk-tag{flex:none;font-size:11px;padding:0 6px}
 .rk-msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mbar{flex:0 0 72px;height:5px;background:var(--bar);border-radius:3px;overflow:hidden}
 .mbar i{display:block;height:100%;background:var(--ok)}

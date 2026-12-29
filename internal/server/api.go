@@ -581,6 +581,7 @@ func (s *Server) handleAdminData(w http.ResponseWriter, r *http.Request) {
 		st["totp_enabled"] = d.Settings.TOTPSecret != ""
 		st["totp_backup_left"] = len(d.Settings.TOTPBackup)
 		st["geo_lookup"] = !d.Settings.NoGeo
+		st["best_max_loss"] = d.Settings.BestLossThreshold()
 	}
 	online := map[string]bool{}
 	s.mu.Lock()
@@ -655,6 +656,14 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			json.Unmarshal(v, &st.APIToken)
 		case "auto_update":
 			json.Unmarshal(v, &st.AutoUpdate)
+		case "best_max_loss":
+			var f float64
+			if json.Unmarshal(v, &f) == nil {
+				if f <= 0 || f > 100 || math.IsNaN(f) {
+					f = DefaultBestMaxLoss
+				}
+				st.BestMaxLoss = math.Round(f*10) / 10
+			}
 		case "geo_lookup":
 			var on bool
 			json.Unmarshal(v, &on)
