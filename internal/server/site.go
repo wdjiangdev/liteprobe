@@ -70,9 +70,7 @@ func (s *Server) pageGuard(w http.ResponseWriter, r *http.Request) bool {
 			http.SetCookie(w, &http.Cookie{Name: shareCookie, Value: tok, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
 			q := r.URL.Query()
 			q.Del("share")
-			u := *r.URL
-			u.RawQuery = q.Encode()
-			http.Redirect(w, r, u.RequestURI(), http.StatusFound)
+			http.Redirect(w, r, localPath(r.URL.Path, q.Encode()), http.StatusFound)
 			return false
 		}
 	}
@@ -245,4 +243,17 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	json.NewEncoder(w).Encode(m)
+}
+
+// localPath builds a same-site redirect target. A path that starts with "//"
+// or "/\\" would be read by browsers as another host, so leading slashes and
+// backslashes are collapsed to a single "/".
+func localPath(path, rawQuery string) string {
+	p := "/" + strings.TrimLeft(path, "/\\")
+	u := url.URL{Path: p, RawQuery: rawQuery}
+	out := u.RequestURI()
+	if strings.HasPrefix(out, "//") || strings.HasPrefix(out, "/\\") {
+		return "/"
+	}
+	return out
 }

@@ -63,6 +63,14 @@ function rlist(rows, cols, card, acts, emptyText = $t('暂无'), attr = () => ''
 
 // ---- auth ----
 const QS = new URLSearchParams(location.search);
+// 登录后跳回的地址只能是本站路径（拒绝 //evil、/\evil、https://evil 等）
+function safeNext(n) {
+  if (!n || n[0] !== '/') return '/';
+  try {
+    const u = new URL(n, location.origin);
+    return u.origin === location.origin && u.pathname.startsWith('/') ? u.pathname + u.search + u.hash : '/';
+  } catch (e) { return '/'; }
+}
 if (QS.get('private')) $('#privNote').hidden = false;
 $('#loginForm').onsubmit = async e => {
   e.preventDefault();
@@ -72,8 +80,7 @@ $('#loginForm').onsubmit = async e => {
   let j = {}; try { j = await r.json(); } catch (err) { }
   if (r.ok) {
     $('#pw').value = ''; $('#otp').value = '';
-    const next = QS.get('next');
-    if (QS.get('private')) { location.href = next && /^\/(?!\/)/.test(next) ? next : '/'; return; }
+    if (QS.get('private')) { location.href = safeNext(QS.get('next')); return; }
     await load(); return;
   }
   if (j.need_totp) { $('#otpBox').hidden = false; $('#otp').focus(); }

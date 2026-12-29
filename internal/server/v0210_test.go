@@ -335,3 +335,32 @@ func TestHostileDataLoadsAndImports(t *testing.T) {
 		t.Fatalf("admin data after restore: %d", st)
 	}
 }
+
+func TestLocalPathRedirect(t *testing.T) {
+	for in, want := range map[string]string{
+		"/node":            "/node?id=1",
+		"//evil.example/x": "/evil.example/x?id=1",
+		"/\\evil.example":  "/evil.example?id=1",
+		"\\\\evil.example": "/evil.example?id=1",
+		"":                 "/?id=1",
+	} {
+		if got := localPath(in, "id=1"); got != want {
+			t.Errorf("localPath(%q) = %q want %q", in, got, want)
+		}
+	}
+	// share links redirect to a same-site path only
+	s, ts := newTestServer(t)
+	s.store.mu.Lock()
+	s.store.D.Settings.Private = true
+	s.store.D.Settings.Shares = []*Share{{Token: "sharetok", Name: "x"}}
+	s.store.mu.Unlock()
+	req, _ := http.NewRequest("GET", ts.URL+"/?share=sharetok&a=1", nil)
+	r, err := noRedirect.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if loc := r.Header.Get("Location"); r.StatusCode != 302 || loc != "/?a=1" {
+		t.Fatalf("share redirect: %d %q", r.StatusCode, loc)
+	}
+}
