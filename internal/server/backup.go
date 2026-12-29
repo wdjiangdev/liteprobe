@@ -313,19 +313,23 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) restoreLive(b *Backup) (string, error) {
 	s.restoreMu.Lock()
 	defer s.restoreMu.Unlock()
-	// hold the store write lock for the whole swap so a periodic Save cannot
-	// write the old data back over the restored file
+	// Hold saveMu (lock order saveMu -> mu, same as Save) plus the store
+	// write lock for the whole swap: a Save that already marshaled the old
+	// data must not land after the restore and write the old data back.
+	s.store.saveMu.Lock()
 	s.store.mu.Lock()
 	secret, oldHash := s.store.D.Settings.SessionSecret, s.store.D.Settings.AdminHash
 	sessions := s.store.D.Sessions // the admin doing the restore stays signed in
 	ts, err := RestoreToDir(s.opt.DataDir, b, secret)
 	if err != nil {
 		s.store.mu.Unlock()
+		s.store.saveMu.Unlock()
 		return "", err
 	}
 	ns, err := LoadStore(filepath.Join(s.opt.DataDir, "data.json"))
 	if err != nil {
 		s.store.mu.Unlock()
+		s.store.saveMu.Unlock()
 		return "", err
 	}
 	s.store.D = ns.D
@@ -335,6 +339,7 @@ func (s *Server) restoreLive(b *Backup) (string, error) {
 		s.store.D.Settings.AdminHash = oldHash
 	}
 	s.store.mu.Unlock()
+	s.store.saveMu.Unlock()
 	if b.Hist != nil {
 		if m, err := history.Decode(bytes.NewReader(b.Hist)); err == nil {
 			s.hist.Replace(m)

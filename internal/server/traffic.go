@@ -12,6 +12,10 @@ type Traffic struct {
 	LastRawIn   uint64 `json:"last_raw_in"`
 	LastRawOut  uint64 `json:"last_raw_out"`
 	HasLast     bool   `json:"has_last"`
+	// LastUptime is the host uptime (seconds) at the last reading; it
+	// distinguishes a reboot (counters restart from zero) from an
+	// interface being removed/recreated (summed counter drops).
+	LastUptime uint64 `json:"last_uptime,omitempty"`
 }
 
 // PeriodStart returns the start (00:00 local) of the billing period that
@@ -46,8 +50,9 @@ func resetDate(y int, m time.Month, day int, loc *time.Location) time.Time {
 	return time.Date(first.Year(), first.Month(), day, 0, 0, 0, 0, loc)
 }
 
-// Update applies a new raw counter reading.
-func (t *Traffic) Update(rawIn, rawOut uint64, now time.Time, resetDay int) {
+// Update applies a new raw counter reading. uptime is the host uptime in
+// seconds from the same report (0 = unknown).
+func (t *Traffic) Update(rawIn, rawOut, uptime uint64, now time.Time, resetDay int) {
 	ps := PeriodStart(now, resetDay).Unix()
 	if t.PeriodStart != ps {
 		if t.PeriodStart != 0 && ps > t.PeriodStart {
@@ -56,19 +61,29 @@ func (t *Traffic) Update(rawIn, rawOut uint64, now time.Time, resetDay int) {
 		t.PeriodStart = ps
 	}
 	if t.HasLast {
-		t.In += delta(rawIn, t.LastRawIn)
-		t.Out += delta(rawOut, t.LastRawOut)
+		rebooted := uptime > 0 && t.LastUptime > 0 && uptime < t.LastUptime
+		t.In += delta(rawIn, t.LastRawIn, rebooted)
+		t.Out += delta(rawOut, t.LastRawOut, rebooted)
 	}
 	t.LastRawIn, t.LastRawOut, t.HasLast = rawIn, rawOut, true
+	if uptime > 0 {
+		t.LastUptime = uptime
+	}
 }
 
-// delta: if the counter went backwards the host rebooted (or the counter
-// wrapped) — count the new value from zero.
-func delta(cur, last uint64) uint64 {
+// delta: a counter going backwards after a reboot restarted from zero, so
+// the new value counts in full. Without a reboot the drop means an
+// interface was removed or recreated (the agent sums interfaces); counting
+// the remaining total again would inflate the period by that whole amount
+// on every such event, so it counts as zero and the baseline moves.
+func delta(cur, last uint64, rebooted bool) uint64 {
 	if cur >= last {
 		return cur - last
 	}
-	return cur
+	if rebooted {
+		return cur
+	}
+	return 0
 }
 
 // Used returns counted bytes according to mode.

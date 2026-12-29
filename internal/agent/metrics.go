@@ -265,7 +265,10 @@ func (c *Collector) netCounters() (in, out uint64) {
 }
 
 func skipIface(n string) bool {
-	for _, p := range []string{"lo", "docker", "veth", "br-", "virbr", "cni", "flannel", "kube", "tun", "tap", "wg", "zt", "tailscale", "dummy", "vmbr", "lxc", "cali"} {
+	// fov* are fanout's veth pairs: their traffic already crosses the
+	// physical interface, and they are recreated often (counters reset),
+	// which used to inflate monthly traffic by orders of magnitude.
+	for _, p := range []string{"lo", "docker", "veth", "br-", "virbr", "cni", "flannel", "kube", "tun", "tap", "wg", "zt", "tailscale", "dummy", "vmbr", "lxc", "cali", "fov"} {
 		if strings.HasPrefix(n, p) {
 			return true
 		}

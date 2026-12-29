@@ -32,16 +32,16 @@ func TestTrafficCounterResetAndRollover(t *testing.T) {
 	loc := time.UTC
 	var tr Traffic
 	d := time.Date(2026, 5, 20, 0, 0, 0, 0, loc)
-	tr.Update(1000, 500, d, 1) // first reading: baseline only
+	tr.Update(1000, 500, 10000, d, 1) // first reading: baseline only
 	if tr.In != 0 || tr.Out != 0 {
 		t.Fatalf("baseline counted: %+v", tr)
 	}
-	tr.Update(3000, 1500, d.Add(time.Minute), 1)
+	tr.Update(3000, 1500, 10060, d.Add(time.Minute), 1)
 	if tr.In != 2000 || tr.Out != 1000 {
 		t.Fatalf("delta: %+v", tr)
 	}
 	// host reboot: counters restart from small values
-	tr.Update(400, 100, d.Add(2*time.Minute), 1)
+	tr.Update(400, 100, 120, d.Add(2*time.Minute), 1) // uptime dropped: reboot
 	if tr.In != 2400 || tr.Out != 1100 {
 		t.Fatalf("after reboot: %+v", tr)
 	}
@@ -49,11 +49,40 @@ func TestTrafficCounterResetAndRollover(t *testing.T) {
 		t.Fatalf("modes wrong")
 	}
 	// next billing period: counters zeroed, delta from last raw still counted into new period
-	tr.Update(1400, 600, time.Date(2026, 6, 1, 0, 0, 30, 0, loc), 1)
+	tr.Update(1400, 600, 100000, time.Date(2026, 6, 1, 0, 0, 30, 0, loc), 1)
 	if tr.In != 1000 || tr.Out != 500 {
 		t.Fatalf("rollover: %+v", tr)
 	}
 	if tr.PeriodStart != time.Date(2026, 6, 1, 0, 0, 0, 0, loc).Unix() {
 		t.Fatalf("period start not moved")
+	}
+}
+
+// A summed counter dropping without a reboot (virtual interface removed or
+// recreated, e.g. fanout fov* veth pairs) must not re-add the remaining
+// total; that used to inflate a node's monthly traffic to terabytes.
+func TestTrafficInterfaceChurnDoesNotInflate(t *testing.T) {
+	loc := time.UTC
+	var tr Traffic
+	d := time.Date(2026, 5, 20, 0, 0, 0, 0, loc)
+	tr.Update(18_000_000_000, 8_000_000_000, 100000, d, 1) // baseline
+	tr.Update(18_100_000_000, 8_100_000_000, 100060, d.Add(time.Minute), 1)
+	if tr.In != 100_000_000 || tr.Out != 100_000_000 {
+		t.Fatalf("delta: %+v", tr)
+	}
+	// fov interface recreated: summed counters drop, uptime keeps rising
+	tr.Update(17_900_000_000, 5_700_000_000, 100120, d.Add(2*time.Minute), 1)
+	if tr.In != 100_000_000 || tr.Out != 100_000_000 {
+		t.Fatalf("churn inflated traffic: %+v", tr)
+	}
+	// normal growth from the new baseline counts again
+	tr.Update(17_950_000_000, 5_750_000_000, 100180, d.Add(3*time.Minute), 1)
+	if tr.In != 150_000_000 || tr.Out != 150_000_000 {
+		t.Fatalf("after churn: %+v", tr)
+	}
+	// unknown uptime (0) must not look like a reboot either
+	tr.Update(1_000_000, 1_000_000, 0, d.Add(4*time.Minute), 1)
+	if tr.In != 150_000_000 || tr.Out != 150_000_000 {
+		t.Fatalf("zero uptime inflated traffic: %+v", tr)
 	}
 }

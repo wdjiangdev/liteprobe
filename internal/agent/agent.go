@@ -112,6 +112,20 @@ func (a *Agent) Run(ctx context.Context) error {
 	return nil
 }
 
+// agentReadTimeout bounds how long the agent waits for the next server
+// message. The server sends a WebSocket ping every 30s but data messages
+// only on connect/config change, and ReadMessage does not return for ping
+// frames — so the ping handler must extend the deadline, or every session
+// dies exactly one timeout after the last data message.
+const agentReadTimeout = 120 * time.Second
+
+func pingHandler(conn *websocket.Conn, timeout time.Duration) func(string) error {
+	return func(appData string) error {
+		conn.SetReadDeadline(time.Now().Add(timeout))
+		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(10*time.Second))
+	}
+}
+
 func wsURL(server string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(server, "/"))
 	if err != nil {
@@ -156,6 +170,7 @@ func (a *Agent) session(ctx context.Context) error {
 		return err
 	}
 	conn.SetReadLimit(1 << 20)
+	conn.SetPingHandler(pingHandler(conn, agentReadTimeout))
 	a.wmu.Lock()
 	a.conn = conn
 	a.wmu.Unlock()
@@ -181,7 +196,7 @@ func (a *Agent) session(ctx context.Context) error {
 	go a.reportLoop(sctx)
 
 	for {
-		conn.SetReadDeadline(time.Now().Add(120 * time.Second))
+		conn.SetReadDeadline(time.Now().Add(agentReadTimeout))
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
 			return err

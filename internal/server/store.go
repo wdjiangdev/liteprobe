@@ -220,9 +220,10 @@ type Data struct {
 
 // Store guards Data and persists it as one JSON file.
 type Store struct {
-	mu   sync.RWMutex
-	path string
-	D    Data
+	mu     sync.RWMutex
+	saveMu sync.Mutex // serializes Save (and the restore swap) so snapshots land in order
+	path   string
+	D      Data
 }
 
 func NewID() string { return RandHex(4) }
@@ -287,8 +288,13 @@ func LoadStore(path string) (*Store, error) {
 	return s, nil
 }
 
-// Save writes atomically. Caller must not hold the write lock.
+// Save writes atomically. Caller must not hold the write lock or saveMu.
+// Saves are serialized: without this, concurrent saves (periodic loop vs
+// login/registration/admin writes) could interleave on disk or land out
+// of order, silently rolling back newer state.
 func (s *Store) Save() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.RLock()
 	b, err := json.MarshalIndent(&s.D, "", "  ")
 	s.mu.RUnlock()

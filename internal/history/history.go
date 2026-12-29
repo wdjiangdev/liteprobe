@@ -223,8 +223,9 @@ func (s *Series) lastSlot() int64 {
 
 // Store is a concurrency-safe set of named series.
 type Store struct {
-	mu sync.Mutex
-	M  map[string]*Series
+	mu     sync.Mutex
+	saveMu sync.Mutex // serializes Save so snapshots land in order
+	M      map[string]*Series
 }
 
 func NewStore() *Store { return &Store{M: map[string]*Series{}} }
@@ -353,23 +354,33 @@ func (st *Store) Replace(m map[string]*Series) {
 }
 
 func (st *Store) Save(path string) error {
-	tmp := path + ".tmp"
-	f, err := os.Create(tmp)
+	st.saveMu.Lock()
+	defer st.saveMu.Unlock()
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	if err := st.Encode(f); err != nil {
+	tmp := f.Name()
+	fail := func(err error) error {
 		f.Close()
+		os.Remove(tmp)
 		return err
+	}
+	if err := f.Chmod(0600); err != nil {
+		return fail(err)
+	}
+	if err := st.Encode(f); err != nil {
+		return fail(err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+		return fail(err)
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	fsutil.SyncDir(filepath.Dir(path))
