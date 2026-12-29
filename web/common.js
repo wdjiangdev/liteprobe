@@ -16,8 +16,8 @@ const fmtSpeed = b => fmtBytes(b) + '/s';
 // 顺序固定为 ↑ 上行在前、↓ 下行在后；单位与精度统一（两位小数，带空格的 KB/MB/GB）。
 const fmtTraffic = b => { const t = fmtBytes(b, 2); return t === '-' ? t : t.replace(/^([\d.]+)([KMGTP]?)B?$/, (m, v, u) => v + ' ' + u + 'B'); };
 const fmtRate = b => fmtTraffic(b) + '/s';
-const NET_LABELS = { speed: '网速', period: '本期流量', total: '累计(开机以来)' };
-const NET_TITLES = { speed: '当前上传 / 下载速率', period: '当前计费周期内的上行 / 下行（按流量重置日清零）', total: '本次开机以来网卡累计上行 / 下行' };
+const NET_LABELS = { speed: $t('网速'), period: $t('本期流量'), total: $t('累计(开机以来)') };
+const NET_TITLES = { speed: $t('当前上传 / 下载速率'), period: $t('当前计费周期内的上行 / 下行（按流量重置日清零）'), total: $t('本次开机以来网卡累计上行 / 下行') };
 // netUD 返回 [上行, 下行]；离线时网速与累计没有数据（null）
 function netUD(n, kind) {
   const r = n.report || {}, on = n.online && n.report;
@@ -37,21 +37,21 @@ function udHTML(n, kind) {
 function fmtUptime(s) {
   if (!s) return '-';
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-  return d ? `${d}天${h}时` : h ? `${h}时${m}分` : `${m}分`;
+  return d ? $t('{0}天{1}时', [d, h]) : h ? $t('{0}时{1}分', [h, m]) : $t('{0}分', [m]);
 }
 function fmtAgo(ts) {
-  if (!ts) return '从未';
+  if (!ts) return $t('从未');
   const s = Math.floor(Date.now() / 1000 - ts);
-  if (s < 60) return s + ' 秒前'; if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
-  if (s < 86400) return Math.floor(s / 3600) + ' 小时前'; return Math.floor(s / 86400) + ' 天前';
+  if (s < 60) return $t('{0} 秒前', [Math.max(0, s)]); if (s < 3600) return $t('{0} 分钟前', [Math.floor(s / 60)]);
+  if (s < 86400) return $t('{0} 小时前', [Math.floor(s / 3600)]); return $t('{0} 天前', [Math.floor(s / 86400)]);
 }
 // 国旗用内置 SVG 图片（/flags/xx.svg），Windows 桌面不显示国旗 emoji
 function flag(cc, cls = '') {
   const c = cc && /^[A-Za-z]{2}$/.test(cc) ? cc.toLowerCase() : 'xx';
-  const t = c === 'xx' ? '未知地区' : regionName(cc);
+  const t = c === 'xx' ? $t('未知地区') : regionName(cc);
   return `<img class="flagimg ${cls}" src="/flags/${c}.svg" alt="${esc(cc || '')}" title="${esc(t)}" width="20" height="20" loading="lazy" decoding="async">`;
 }
-const _rn = (() => { try { return new Intl.DisplayNames(['zh-CN'], { type: 'region' }); } catch (e) { return null; } })();
+const _rn = (() => { try { return new Intl.DisplayNames([LOCALE], { type: 'region' }); } catch (e) { return null; } })();
 function regionName(cc) {
   if (!cc) return '';
   try { return (_rn && _rn.of(cc.toUpperCase())) || cc.toUpperCase(); } catch (e) { return cc.toUpperCase(); }
@@ -59,7 +59,7 @@ function regionName(cc) {
 function fmtUptimeLong(s) {
   if (!s) return '-';
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), x = Math.floor(s % 60);
-  return (d ? `${d} 天 ` : '') + (d || h ? `${h} 时 ` : '') + `${m} 分 ${x} 秒`;
+  return (d ? $t('{0} 天', [d]) + ' ' : '') + (d || h ? $t('{0} 时', [h]) + ' ' : '') + $t('{0} 分 {1} 秒', [m, x]);
 }
 
 // ----- 操作系统图标（路径来自 Simple Icons，CC0 1.0；颜色为空时跟随文字色） -----
@@ -111,7 +111,7 @@ function osIcon(os, size = 18) {
   if (info.key === 'armbian') // Simple Icons 没有 Armbian：用一个简洁的字母徽章
     return `<svg class="osic" width="${size}" height="${size}" viewBox="0 0 24 24" role="img"><title>${esc(os)}</title><circle cx="12" cy="12" r="11" fill="#F6531F"/><path d="M7.2 17.5 12 6l4.8 11.5M8.9 13.6h6.2" stroke="#fff" stroke-width="2.2" fill="none" stroke-linejoin="round"/></svg>`;
   const [color, d] = OS_ICONS[info.key] || OS_ICONS.linux;
-  return `<svg class="osic" width="${size}" height="${size}" viewBox="0 0 24 24" role="img" fill="${color || 'currentColor'}"><title>${esc(os || '未知系统')}</title><path d="${d}"/></svg>`;
+  return `<svg class="osic" width="${size}" height="${size}" viewBox="0 0 24 24" role="img" fill="${color || 'currentColor'}"><title>${esc(os || $t('未知系统'))}</title><path d="${d}"/></svg>`;
 }
 const TAG_COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'indigo', 'purple', 'pink', 'gray'];
 const tagHTML = (text, color, title) => `<span class="ptag ${TAG_COLORS.includes(color) ? 'c-' + color : ''}"${title ? ` title="${esc(title)}"` : ''}>${esc(text)}</span>`;
@@ -121,23 +121,27 @@ const latLvl = ms => ms < 0 ? 'bad' : lvl(ms, 100, 200);
 const lossLvl = l => lvl(l, 5, 20);
 const CUR = { CNY: '¥', USD: '$', EUR: '€', HKD: 'HK$', JPY: 'JP¥', GBP: '£', TWD: 'NT$', SGD: 'S$', KRW: '₩', CAD: 'C$', AUD: 'A$', RUB: '₽', INR: '₹', CHF: 'CHF ' };
 // 计费周期（后台存简称）；旧数据「永久」显示为一次性
+// 存储值始终是中文简称（数据格式不随界面语言变化），显示时再翻译
 const CYCLES = ['月', '季', '半年', '年', '两年', '三年', '五年', '一次性'];
+const CYCLE_LABELS = { '月': $t('月付'), '季': $t('季付'), '半年': $t('半年付'), '年': $t('年付'), '两年': $t('两年付'), '三年': $t('三年付'), '五年': $t('五年付'), '一次性': $t('一次性') };
+const CYCLE_SHORT = { '月': $t('月'), '季': $t('季'), '半年': $t('半年'), '年': $t('年'), '两年': $t('两年'), '三年': $t('三年'), '五年': $t('五年'), '一次性': $t('一次性') };
 const normCycle = c => { c = String(c || '').trim().replace(/付$/, ''); return c === '永久' || c === '一次' ? '一次性' : c; };
-const cycleLabel = c => { c = normCycle(c); return !c ? '' : c === '一次性' ? c : c + '付'; };
+const cycleLabel = c => { c = normCycle(c); return !c ? '' : CYCLE_LABELS[c] || c; };
+const cycleShort = c => { c = normCycle(c); return !c ? '' : CYCLE_SHORT[c] || c; };
 // 价格文本：¥29.90 / 月付；免费；价格未填返回空
 function priceStr(n, sep = ' / ') {
   if (!n.price) return '';
   const c = cycleLabel(n.cycle);
-  if (n.price < 0) return '免费';
+  if (n.price < 0) return $t('免费');
   const cur = CUR[n.currency] ?? (n.currency ? n.currency + ' ' : '');
   return cur + (+n.price).toFixed(2) + (c ? sep + c : '');
 }
 const moneyStr = (n, v) => (CUR[n.currency] ?? (n.currency ? n.currency + ' ' : '')) + (+v).toFixed(2);
 // 到期文本与等级：12 天后到期 / 今天到期（琥珀） / 已过期 3 天（红）
 function expireInfo(n) {
-  if (n.days_left == null) return n.price ? { t: normCycle(n.cycle) === '一次性' || n.price < 0 ? '长期' : '', c: '' } : { t: '', c: '' };
+  if (n.days_left == null) return n.price ? { t: normCycle(n.cycle) === '一次性' || n.price < 0 ? $t('长期') : '', c: '' } : { t: '', c: '' };
   const d = n.days_left;
-  return d < 0 ? { t: `已过期 ${-d} 天`, c: 'bad' } : d === 0 ? { t: '今天到期', c: 'warn' } : { t: `${d} 天后到期`, c: d <= 7 ? 'warn' : '' };
+  return d < 0 ? { t: $t('已过期 {0} 天', [-d]), c: 'bad' } : d === 0 ? { t: $t('今天到期'), c: 'warn' } : { t: $t('{0} 天后到期', [d]), c: d <= 7 ? 'warn' : '' };
 }
 
 async function api(path, body) {
@@ -148,7 +152,7 @@ async function api(path, body) {
   if (r.status === 401 && !location.pathname.startsWith('/admin') && !path.startsWith('/api/admin') && path !== '/api/login') {
     location.href = '/admin?private=1&next=' + encodeURIComponent(location.pathname + location.search);
   }
-  if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+  if (!r.ok) throw new Error(apiErrText(j) || ('HTTP ' + r.status));
   return j;
 }
 

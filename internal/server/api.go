@@ -89,7 +89,8 @@ func (s *Server) routes() http.Handler {
 	ver := s.opt.Version
 	m.HandleFunc("GET /{$}", s.servePublic(sub, "index.html"))
 	m.HandleFunc("GET /index.html", s.servePublic(sub, "index.html"))
-	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { serveFile(w, r, sub, "admin.html", ver) })
+	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { s.serveAdminPage(w, r, sub, ver) })
+	m.HandleFunc("GET /manifest.json", s.handleManifest)
 	m.HandleFunc("GET /node", s.servePublic(sub, "node.html"))
 	m.Handle("GET /", staticCache(files))
 	return secHeaders(m)
@@ -151,7 +152,14 @@ func writeJSON(w http.ResponseWriter, v any) {
 func httpErr(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+	out := map[string]any{"ok": false, "error": msg}
+	if c, d := errCode(msg); c != "" {
+		out["code"] = c
+		if d != "" {
+			out["detail"] = d
+		}
+	}
+	json.NewEncoder(w).Encode(out)
 }
 
 func ok() map[string]any { return map[string]any{"ok": true} }
@@ -626,6 +634,13 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		switch k {
 		case "site_title":
 			json.Unmarshal(v, &st.SiteTitle)
+		case "default_lang":
+			var l string
+			json.Unmarshal(v, &l)
+			if l != "en" && l != "auto" {
+				l = "zh"
+			}
+			st.DefaultLang = l
 		case "base_url":
 			json.Unmarshal(v, &st.BaseURL)
 		case "timezone":
@@ -973,7 +988,8 @@ func (s *Server) handleAlertTest(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.RLock()
 	as := s.store.D.Settings.Alert
 	s.store.mu.RUnlock()
-	e := Event{Key: "test", Kind: "test", State: "firing", Title: "🔔 测试通知", Message: "LiteProbe 通知渠道测试成功", Time: time.Now().Unix()}
+	lang := NormLang(as.Lang)
+	e := Event{Key: "test", Kind: "test", State: "firing", Title: L(lang, "🔔 测试通知", "🔔 Test notification"), Message: L(lang, "LiteProbe 通知渠道测试成功", "LiteProbe notification channel test succeeded"), Time: time.Now().Unix(), Lang: lang}
 	if req.Ch != nil {
 		c := *req.Ch
 		c.Enabled, c.ID = true, "test"

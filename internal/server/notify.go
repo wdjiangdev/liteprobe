@@ -59,8 +59,8 @@ func RenderTemplate(tpl string, e Event, site string, loc *time.Location) string
 		loc = time.Local
 	}
 	r := strings.NewReplacer(
-		"{{title}}", e.Title, "{{message}}", e.Message, "{{node}}", e.NodeName, "{{kind}}", KINDNames[e.Kind],
-		"{{state}}", stateNames[e.State], "{{site}}", site,
+		"{{title}}", e.Title, "{{message}}", e.Message, "{{node}}", e.NodeName, "{{kind}}", kindName(e.Lang, e.Kind),
+		"{{state}}", stateName(e.Lang, e.State), "{{site}}", site,
 		"{{time}}", time.Unix(e.Time, 0).In(loc).Format("2006-01-02 15:04:05"))
 	return r.Replace(tpl)
 }
@@ -75,7 +75,10 @@ func (s *Server) notify(as AlertSettings, e Event) error {
 	site := s.store.D.Settings.SiteTitle
 	s.store.mu.RUnlock()
 	title := RenderTemplate(as.TitleTpl, e, site, s.loc)
-	body := RenderTemplate(as.BodyTpl, e, site, s.loc)
+	if e.Lang == "" {
+		e.Lang = NormLang(as.Lang)
+	}
+	body := RenderTemplate(bodyTplFor(e.Lang, as.BodyTpl), e, site, s.loc)
 	var errs []string
 	sent := 0
 	for _, ch := range as.Channels {
@@ -88,7 +91,7 @@ func (s *Server) notify(as AlertSettings, e Event) error {
 		}
 	}
 	if sent == 0 {
-		errs = append(errs, "没有可用的通知渠道")
+		errs = append(errs, L(e.Lang, "没有可用的通知渠道", "no notification channel available"))
 	}
 	if len(errs) > 0 {
 		log.Printf("notify %s: %s", e.Key, strings.Join(errs, "; "))
@@ -137,7 +140,7 @@ func sendChannel(ch *Channel, e Event, title, body string) error {
 	switch ch.Type {
 	case "telegram":
 		if ch.Token == "" || ch.Chat == "" {
-			return errors.New("缺少 Bot Token 或 Chat ID")
+			return errors.New(L(e.Lang, "缺少 Bot Token 或 Chat ID", "missing Bot Token or Chat ID"))
 		}
 		form := url.Values{"chat_id": {ch.Chat}, "text": {text}, "disable_web_page_preview": {"true"}}
 		resp, err := httpClient.PostForm("https://api.telegram.org/bot"+ch.Token+"/sendMessage", form)
@@ -152,23 +155,23 @@ func sendChannel(ch *Channel, e Event, title, body string) error {
 		return nil
 	case "webhook":
 		if ch.URL == "" {
-			return errors.New("缺少 URL")
+			return errors.New(L(e.Lang, "缺少 URL", "missing URL"))
 		}
 		return postJSON(ch.URL, map[string]any{"event": e, "title": title, "text": body})
 	case "bark":
 		if ch.Token == "" {
-			return errors.New("缺少 Device Key")
+			return errors.New(L(e.Lang, "缺少 Device Key", "missing Device Key"))
 		}
 		base := strings.TrimRight(firstNonEmpty(ch.URL, "https://api.day.app"), "/")
 		return postJSON(base+"/push", map[string]any{"device_key": ch.Token, "title": title, "body": body, "group": "LiteProbe"})
 	case "wecom":
 		if ch.URL == "" {
-			return errors.New("缺少 Webhook 地址")
+			return errors.New(L(e.Lang, "缺少 Webhook 地址", "missing webhook URL"))
 		}
 		return postJSON(ch.URL, map[string]any{"msgtype": "text", "text": map[string]string{"content": text}})
 	case "dingtalk":
 		if ch.URL == "" {
-			return errors.New("缺少 Webhook 地址")
+			return errors.New(L(e.Lang, "缺少 Webhook 地址", "missing webhook URL"))
 		}
 		u := ch.URL
 		if ch.Secret != "" {
@@ -182,7 +185,7 @@ func sendChannel(ch *Channel, e Event, title, body string) error {
 		return postJSON(u, map[string]any{"msgtype": "text", "text": map[string]string{"content": text}})
 	case "feishu":
 		if ch.URL == "" {
-			return errors.New("缺少 Webhook 地址")
+			return errors.New(L(e.Lang, "缺少 Webhook 地址", "missing webhook URL"))
 		}
 		msg := map[string]any{"msg_type": "text", "content": map[string]string{"text": text}}
 		if ch.Secret != "" {
@@ -193,7 +196,7 @@ func sendChannel(ch *Channel, e Event, title, body string) error {
 	case "smtp":
 		return sendMail(ch, title, body)
 	}
-	return errors.New("未知渠道类型 " + ch.Type)
+	return errors.New(L(e.Lang, "未知渠道类型 ", "unknown channel type ") + ch.Type)
 }
 
 func sendMail(ch *Channel, subject, body string) error {

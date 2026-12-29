@@ -711,3 +711,16 @@ th small{font-size:10px;color:var(--muted);font-weight:400;margin-left:2px}
 #nodes [data-href]{cursor:pointer}
 #nodes tr[data-href]:hover td{background:color-mix(in srgb,var(--accent) 7%,transparent)}
 #nodes .ncard[data-href]:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+.langbtn{min-width:38px;font-weight:600;letter-spacing:.02em}
+/* dashboard: best / worst lines */
+.dz-card h3 .spacer{flex:1}
+.dz-seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;align-self:center}
+.dz-seg button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:12px;padding:3px 10px;cursor:pointer}
+.dz-seg button.on{background:var(--accent);color:#06201d;font-weight:600}
+.dz-lines{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 6px}
+.dz-lines .chip{border:1px solid var(--border);background:transparent;color:var(--fg);font:inherit;font-size:12px;padding:2px 10px;border-radius:999px;cursor:pointer}
+.dz-lines .chip.on{border-color:var(--accent);color:var(--accent)}
+html[lang=en] .kvc{grid-template-columns:100px minmax(0,1fr)}
+.kvc>span{overflow-wrap:anywhere}
+html[lang=en] .mrow{grid-template-columns:50px minmax(0,1fr) 48px minmax(56px,auto)}
+html[lang=en] .kv2{grid-template-columns:50px minmax(0,1fr) auto}

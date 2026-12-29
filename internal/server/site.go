@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"html"
 	"io/fs"
 	"net/http"
@@ -186,8 +187,62 @@ func (s *Server) servePublic(sub fs.FS, name string) http.HandlerFunc {
 		}
 		b = versionAssets(b, s.opt.Version)
 		b = s.customize(b)
+		b = s.injectLang(b)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Write(b)
 	}
+}
+
+// defaultLang is the site's default UI language: zh (default), en or auto.
+func (s *Server) defaultLang() string {
+	s.store.mu.RLock()
+	l := s.store.D.Settings.DefaultLang
+	s.store.mu.RUnlock()
+	if l != "en" && l != "auto" {
+		l = "zh"
+	}
+	return l
+}
+
+// injectLang tells the page script the site's default language (<html data-deflang>).
+func (s *Server) injectLang(b []byte) []byte {
+	return []byte(strings.Replace(string(b), `<html lang="zh-CN">`, `<html lang="zh-CN" data-deflang="`+s.defaultLang()+`">`, 1))
+}
+
+func (s *Server) serveAdminPage(w http.ResponseWriter, r *http.Request, sub fs.FS, ver string) {
+	b, err := fs.ReadFile(sub, "admin.html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	b = s.injectLang(versionAssets(b, ver))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Write(b)
+}
+
+// handleManifest serves the PWA manifest with a name in the requested language
+// (?lang=zh|en, else the site default).
+func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
+	l := r.URL.Query().Get("lang")
+	if l != "en" && l != "zh" {
+		l = s.defaultLang()
+	}
+	name := "LiteProbe 探针"
+	if l == "en" {
+		name = "LiteProbe"
+	}
+	m := map[string]any{
+		"name": name, "short_name": "LiteProbe", "start_url": "/", "scope": "/", "display": "standalone",
+		"background_color": "#0b1020", "theme_color": "#0b1020", "lang": map[string]string{"zh": "zh-CN", "en": "en"}[l],
+		"icons": []map[string]string{
+			{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+			{"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+			{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"},
+		},
+	}
+	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	json.NewEncoder(w).Encode(m)
 }

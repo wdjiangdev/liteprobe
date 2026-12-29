@@ -33,7 +33,8 @@ type Event struct {
 	Time     int64  `json:"time"`
 	// Channels the event goes to (channel ids); empty = every enabled channel.
 	Channels []string `json:"-"`
-	NoNotify bool     `json:"-"` // recorded only (e.g. recovery messages switched off)
+	NoNotify bool     `json:"-"`              // recorded only (e.g. recovery messages switched off)
+	Lang     string   `json:"lang,omitempty"` // notification language of the texts
 }
 
 type Alerter struct {
@@ -187,6 +188,7 @@ func (a *Alerter) Recent() []Event {
 // Check is one evaluated condition produced by the rule collector.
 type Check struct {
 	Key, Kind, NodeID, NodeName string
+	Lang                        string // notification language (zh | en)
 	Cond                        bool
 	Dur                         time.Duration
 	Cooldown                    time.Duration // overrides the global cooldown when > 0
@@ -207,17 +209,13 @@ func (a *Alerter) Evaluate(checks []Check, globalCooldown time.Duration, now tim
 		if res == "" {
 			continue
 		}
-		e := Event{Key: c.Key, Kind: c.Kind, State: res, NodeID: c.NodeID, NodeName: c.NodeName, Time: now.Unix(), Channels: c.Channels}
+		e := Event{Key: c.Key, Kind: c.Kind, State: res, NodeID: c.NodeID, NodeName: c.NodeName, Time: now.Unix(), Channels: c.Channels, Lang: c.Lang}
 		if res == "resolved" && c.NoRecover {
 			e.NoNotify = true
 		}
-		switch res {
-		case "firing":
-			e.Title, e.Message = "🔴 告警", c.FireMsg
-		case "repeat":
-			e.Title, e.Message = "🔁 持续告警", c.FireMsg
-		case "resolved":
-			e.Title, e.Message = "🟢 恢复", c.OkMsg
+		e.Title, e.Message = eventTitle(c.Lang, res), c.FireMsg
+		if res == "resolved" {
+			e.Message = c.OkMsg
 		}
 		a.record(e)
 		out = append(out, e)
@@ -260,7 +258,7 @@ func MergeRecoveries(evs []Event) []Event {
 		if !ok || i == j || e.State != "resolved" || e.NoNotify || strings.Join(e.Channels, ",") != strings.Join(out[j].Channels, ",") {
 			continue
 		}
-		out[j].Message += "；" + strings.TrimPrefix(e.Message, "["+e.NodeName+"] ")
+		out[j].Message += L(out[j].Lang, "；", "; ") + strings.TrimPrefix(e.Message, "["+e.NodeName+"] ")
 		out[i].NoNotify = true
 	}
 	return out
@@ -404,9 +402,10 @@ func NodeChecks(s AlertSettings, n RuleInput) []Check {
 	}
 	p := "n:" + n.ID + ":"
 	name := n.Name
+	lang := NormLang(s.Lang)
 	var cs []Check
 	add := func(key, kind string, r *AlertRule, cond bool, dur time.Duration, fire, ok string) {
-		cs = append(cs, Check{Key: p + key, Kind: kind, NodeID: n.ID, NodeName: name, Cond: cond, Dur: dur,
+		cs = append(cs, Check{Key: p + key, Kind: kind, NodeID: n.ID, NodeName: name, Cond: cond, Dur: dur, Lang: lang,
 			FireMsg: fmt.Sprintf("[%s] %s", name, fire), OkMsg: fmt.Sprintf("[%s] %s", name, ok), Channels: r.Channels, NoRecover: r.NoRecover})
 	}
 	if r := rule("offline"); r != nil {
@@ -414,36 +413,36 @@ func NodeChecks(s AlertSettings, n RuleInput) []Check {
 		if n.OfflineGrace > 0 {
 			grace = time.Duration(n.OfflineGrace) * time.Second
 		}
-		add("offline", "offline", r, n.EverSeen && !n.Online && n.OfflineFor >= grace, 0, "节点离线", "节点恢复上线")
+		add("offline", "offline", r, n.EverSeen && !n.Online && n.OfflineFor >= grace, 0, L(lang, "节点离线", "Node offline"), L(lang, "节点恢复上线", "Node back online"))
 	}
 	mins := func(r *AlertRule) time.Duration { return time.Duration(r.Minutes) * time.Minute }
 	if n.Online {
 		res := []struct {
 			k, label string
 			v        float64
-		}{{"cpu", "CPU", n.CPU}, {"mem", "内存", n.Mem}, {"disk", "硬盘", n.Disk}}
+		}{{"cpu", "CPU", n.CPU}, {"mem", L(lang, "内存", "Memory"), n.Mem}, {"disk", L(lang, "硬盘", "Disk"), n.Disk}}
 		for _, x := range res {
 			if r := rule(x.k); r != nil && r.Threshold > 0 {
-				add(x.k, x.k, r, x.v >= r.Threshold, mins(r), fmt.Sprintf("%s 使用率 %.0f%% ≥ %.0f%%（持续 %d 分钟）", x.label, x.v, r.Threshold, r.Minutes), x.label+" 使用率恢复正常")
+				add(x.k, x.k, r, x.v >= r.Threshold, mins(r), fmt.Sprintf(L(lang, "%s 使用率 %.0f%% ≥ %.0f%%（持续 %d 分钟）", "%s usage %.0f%% ≥ %.0f%% (for %d min)"), x.label, x.v, r.Threshold, r.Minutes), x.label+L(lang, " 使用率恢复正常", " usage back to normal"))
 			}
 		}
 		for _, nt := range n.Nets {
 			if r := rule("loss"); r != nil && r.Threshold > 0 {
-				add("loss:"+nt.Key, "loss", r, nt.Loss >= r.Threshold, mins(r), fmt.Sprintf("%s 丢包 %.0f%% ≥ %.0f%%", nt.Name, nt.Loss, r.Threshold), nt.Name+" 丢包恢复正常")
+				add("loss:"+nt.Key, "loss", r, nt.Loss >= r.Threshold, mins(r), fmt.Sprintf(L(lang, "%s 丢包 %.0f%% ≥ %.0f%%", "%s packet loss %.0f%% ≥ %.0f%%"), nt.Name, nt.Loss, r.Threshold), nt.Name+L(lang, " 丢包恢复正常", " packet loss back to normal"))
 			}
 			if r := rule("latency"); r != nil && r.Threshold > 0 {
-				add("lat:"+nt.Key, "latency", r, nt.Avg >= r.Threshold, mins(r), fmt.Sprintf("%s 延迟 %.0fms ≥ %.0fms", nt.Name, nt.Avg, r.Threshold), nt.Name+" 延迟恢复正常")
+				add("lat:"+nt.Key, "latency", r, nt.Avg >= r.Threshold, mins(r), fmt.Sprintf(L(lang, "%s 延迟 %.0fms ≥ %.0fms", "%s latency %.0fms ≥ %.0fms"), nt.Name, nt.Avg, r.Threshold), nt.Name+L(lang, " 延迟恢复正常", " latency back to normal"))
 			}
 		}
 	}
 	if r := rule("traffic"); r != nil && n.TrafficQuota > 0 && r.Threshold > 0 {
 		pct := float64(n.TrafficUsed) * 100 / float64(n.TrafficQuota)
-		add("traffic", "traffic", r, pct >= r.Threshold, 0, fmt.Sprintf("本月流量已用 %.1f%%（%s / %s）", pct, fmtBytes(n.TrafficUsed), fmtBytes(n.TrafficQuota)), "流量已重置")
+		add("traffic", "traffic", r, pct >= r.Threshold, 0, fmt.Sprintf(L(lang, "本月流量已用 %.1f%%（%s / %s）", "Traffic used this period %.1f%% (%s / %s)"), pct, fmtBytes(n.TrafficUsed), fmtBytes(n.TrafficQuota)), L(lang, "流量已重置", "Traffic has been reset"))
 	}
 	if r := rule("renew"); r != nil && n.DaysLeft != -9999 {
-		cs = append(cs, Check{Key: p + "renew", Kind: "renew", NodeID: n.ID, NodeName: name,
+		cs = append(cs, Check{Key: p + "renew", Kind: "renew", NodeID: n.ID, NodeName: name, Lang: lang,
 			Cond: float64(n.DaysLeft) <= r.Threshold, Cooldown: 24 * time.Hour, Channels: r.Channels, NoRecover: r.NoRecover,
-			FireMsg: fmt.Sprintf("[%s] 距续费到期还有 %d 天", name, n.DaysLeft), OkMsg: fmt.Sprintf("[%s] 已续费", name)})
+			FireMsg: fmt.Sprintf(L(lang, "[%s] 距续费到期还有 %d 天", "[%s] renewal due in %d days"), name, n.DaysLeft), OkMsg: fmt.Sprintf(L(lang, "[%s] 已续费", "[%s] renewed"), name)})
 	}
 	return cs
 }

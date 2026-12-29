@@ -404,7 +404,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	var total, on, pend, hidden int
 	var expiring []dashExpire
 	var cpus, mems, traffic []dashNode
-	var nets []dashNet
+	var nets, cands []dashNet
+	order := append([]NetTarget(nil), s.store.D.Settings.Nets...)
 	var in24, out24 float64
 	for _, n := range s.store.D.Nodes {
 		if n.Pending {
@@ -445,6 +446,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			mems = append(mems, dashNode{ID: n.ID, Name: n.Name, Country: cc, Value: float64(v.Report.MemUsed) * 100 / float64(v.Report.MemTotal)})
 		}
 		for _, nv := range v.Nets {
+			if nv.Avg >= 0 {
+				cands = append(cands, dashNet{n.ID, n.Name, cc, nv.Key, nv.Name, nv.Avg, nv.Loss})
+			}
 			if nv.Avg >= 0 || nv.Loss > 0 {
 				nets = append(nets, dashNet{n.ID, n.Name, cc, nv.Key, nv.Name, nv.Avg, nv.Loss})
 			}
@@ -486,7 +490,63 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := json.Marshal(map[string]any{"ok": true, "total": total, "online": on, "offline": total - on, "pending": pend, "hidden": hidden,
 		"expiring": expiring, "traffic_in": in24, "traffic_out": out24, "traffic_top": top(traffic, 5),
-		"cpu_top": top(cpus, 5), "mem_top": top(mems, 5), "nets": netOut, "events": events})
+		"cpu_top": top(cpus, 5), "mem_top": top(mems, 5), "nets": netOut, "best": BestLines(cands, order, 5, 5), "events": events})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Write(b)
+}
+
+// BestLine is one network's fastest nodes on the dashboard.
+type BestLine struct {
+	Key   string           `json:"key"`
+	Line  string           `json:"line"`
+	Nodes []map[string]any `json:"nodes"`
+}
+
+// BestLines returns, per network (global targets in their configured order and
+// names, then keys only used by per-node overrides), the k online nodes with the
+// lowest recent average latency whose loss is below maxLoss percent.
+func BestLines(cands []dashNet, order []NetTarget, k int, maxLoss float64) []BestLine {
+	by := map[string][]dashNet{}
+	var keys []string
+	names := map[string]string{}
+	configured := map[string]bool{}
+	for _, t := range order {
+		configured[t.Key] = true
+		if _, ok := names[t.Key]; !ok {
+			names[t.Key] = t.Name
+			keys = append(keys, t.Key)
+		}
+	}
+	for _, c := range cands {
+		if c.Avg < 0 || c.Loss >= maxLoss {
+			continue
+		}
+		if _, ok := names[c.Key]; !ok {
+			names[c.Key] = c.Line
+			keys = append(keys, c.Key)
+		}
+		by[c.Key] = append(by[c.Key], c)
+	}
+	out := []BestLine{}
+	for _, key := range keys {
+		l := by[key]
+		if len(l) == 0 && !configured[key] {
+			continue
+		}
+		sort.SliceStable(l, func(i, j int) bool {
+			if l[i].Avg != l[j].Avg {
+				return l[i].Avg < l[j].Avg
+			}
+			return l[i].Loss < l[j].Loss
+		})
+		if len(l) > k {
+			l = l[:k]
+		}
+		bl := BestLine{Key: key, Line: names[key], Nodes: []map[string]any{}}
+		for _, x := range l {
+			bl.Nodes = append(bl.Nodes, map[string]any{"id": x.ID, "name": x.Name, "country": x.Country, "avg": x.Avg, "loss": x.Loss})
+		}
+		out = append(out, bl)
+	}
+	return out
 }

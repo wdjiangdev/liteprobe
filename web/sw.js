@@ -1,6 +1,6 @@
 // LiteProbe service worker: cache the app shell, always go to network for API.
-const CACHE = 'liteprobe-v13';
-const SHELL = ['/', '/node', '/admin', '/app.css', '/common.js', '/index.js', '/node.js', '/admin.js', '/manifest.json', '/icon.svg', '/icon-192.png'];
+const CACHE = 'liteprobe-v14';
+const SHELL = ['/', '/node', '/admin', '/app.css', '/common.js', '/index.js', '/node.js', '/admin.js', '/i18n.js', '/manifest.json', '/icon.svg', '/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));

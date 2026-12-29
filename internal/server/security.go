@@ -140,7 +140,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.Code) == "" {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(401)
-			json.NewEncoder(w).Encode(map[string]any{"ok": false, "need_totp": true, "error": "请输入两步验证码"})
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "need_totp": true, "error": "请输入两步验证码", "code": "totp_required"})
 			return
 		}
 		if !s.checkSecondFactor(secret, last, req.Code) {
@@ -149,7 +149,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(500 * time.Millisecond)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(401)
-			json.NewEncoder(w).Encode(map[string]any{"ok": false, "need_totp": true, "error": "验证码错误"})
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "need_totp": true, "error": "验证码错误", "code": "totp_wrong"})
 			return
 		}
 	}

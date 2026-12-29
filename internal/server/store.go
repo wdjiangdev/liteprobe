@@ -62,6 +62,7 @@ type AlertSettings struct {
 	Rules    map[string]*AlertRule `json:"rules"`
 	Channels []*Channel            `json:"channels"`
 	TitleTpl string                `json:"title_tpl"`
+	Lang     string                `json:"lang"` // notification language: zh (default) | en
 	BodyTpl  string                `json:"body_tpl"`
 }
 
@@ -69,7 +70,8 @@ type Settings struct {
 	AdminHash      string      `json:"admin_hash"`
 	SessionSecret  string      `json:"session_secret"`
 	SiteTitle      string      `json:"site_title"`
-	BaseURL        string      `json:"base_url"` // public URL used in install commands; empty = from request
+	DefaultLang    string      `json:"default_lang"` // zh (default) | en | auto (follow the browser)
+	BaseURL        string      `json:"base_url"`     // public URL used in install commands; empty = from request
 	Timezone       string      `json:"timezone"`
 	ReportInterval int         `json:"report_interval"`
 	Nets           []NetTarget `json:"nets"`

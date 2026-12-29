@@ -326,6 +326,7 @@ func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sslR, svcR := as.Rules["ssl"], as.Rules["service"]
+	lang := NormLang(as.Lang)
 	for _, sv := range s.store.D.Services {
 		res := s.svcRes[sv.ID]
 		var cert int64
@@ -337,8 +338,9 @@ func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
 		if sslR != nil && sslR.Enabled && sslR.Threshold > 0 && cert > 0 {
 			days := int(time.Until(time.Unix(cert, 0)).Hours() / 24)
 			cs = append(cs, Check{Key: "s:" + sv.ID + ":ssl", Kind: "ssl", Cond: float64(days) <= sslR.Threshold, Cooldown: 24 * time.Hour,
-				Channels: sslR.Channels, NoRecover: sslR.NoRecover,
-				FireMsg: "服务 " + sv.Name + " 的 SSL 证书 " + itoa(days) + " 天后过期", OkMsg: "服务 " + sv.Name + " 的 SSL 证书已更新"})
+				Channels: sslR.Channels, NoRecover: sslR.NoRecover, Lang: lang,
+				FireMsg: L(lang, "服务 "+sv.Name+" 的 SSL 证书 "+itoa(days)+" 天后过期", "SSL certificate of service "+sv.Name+" expires in "+itoa(days)+" days"),
+				OkMsg:   L(lang, "服务 "+sv.Name+" 的 SSL 证书已更新", "SSL certificate of service "+sv.Name+" renewed")})
 		}
 		if svcR == nil || !svcR.Enabled {
 			continue
@@ -353,8 +355,12 @@ func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
 				rname = n.Name
 			}
 			key := "s:" + sv.ID + ":" + runner
-			cs = append(cs, Check{Key: key + ":down", Kind: "service", Cond: r.Fails >= need, Channels: svcR.Channels, NoRecover: svcR.NoRecover,
-				FireMsg: "服务 " + sv.Name + " 故障（" + rname + "）：" + r.Err, OkMsg: "服务 " + sv.Name + " 恢复（" + rname + "）"})
+			if runner == "server" {
+				rname = L(lang, "服务端", "server")
+			}
+			cs = append(cs, Check{Key: key + ":down", Kind: "service", Cond: r.Fails >= need, Channels: svcR.Channels, NoRecover: svcR.NoRecover, Lang: lang,
+				FireMsg: L(lang, "服务 "+sv.Name+" 故障（"+rname+"）："+r.Err, "Service "+sv.Name+" is down ("+rname+"): "+r.Err),
+				OkMsg:   L(lang, "服务 "+sv.Name+" 恢复（"+rname+"）", "Service "+sv.Name+" recovered ("+rname+")")})
 		}
 	}
 	return cs
