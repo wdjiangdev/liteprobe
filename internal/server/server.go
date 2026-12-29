@@ -82,6 +82,7 @@ type Server struct {
 	hist  *history.Store
 	alert *Alerter
 	loc   atomic.Pointer[time.Location] // display timezone; read via tz(), replaced by setLoc on settings change
+	repIv atomic.Int64                  // agent report interval in seconds (set by setLoc)
 
 	mu      sync.Mutex
 	rt      map[string]*nodeRT
@@ -153,7 +154,12 @@ func (s *Server) saveAlertState(force bool) {
 func (s *Server) setLoc() {
 	s.store.mu.RLock()
 	tz := s.store.D.Settings.Timezone
+	iv := s.store.D.Settings.ReportInterval
 	s.store.mu.RUnlock()
+	if iv < 1 {
+		iv = 2
+	}
+	s.repIv.Store(int64(iv))
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
 		loc = time.FixedZone("CST", 8*3600)
@@ -261,12 +267,34 @@ func (s *Server) gcTraces(now time.Time) {
 	}
 }
 
-// nodeOnline reports whether the node has a live connection.
+// StaleFactor × the report interval (at least StaleMin) without a report
+// makes a connected agent count as offline: a hung agent whose WebSocket
+// stays open must not look healthy forever.
+const (
+	StaleFactor = 10
+	StaleMin    = 30 * time.Second
+)
+
+// staleAfter is how long a node may go without a report and still be online.
+func (s *Server) staleAfter() time.Duration {
+	d := time.Duration(s.repIv.Load()) * time.Second * StaleFactor
+	if d < StaleMin {
+		d = StaleMin
+	}
+	return d
+}
+
+// liveRT reports whether a runtime entry has a connection and a fresh report.
+func liveRT(r *nodeRT, now time.Time, stale time.Duration) bool {
+	return r != nil && r.conn != nil && r.rep != nil && now.Unix()-r.repAt <= int64(stale/time.Second)
+}
+
+// nodeOnline reports whether the node is connected and reporting.
 func (s *Server) nodeOnline(id string) bool {
+	stale := s.staleAfter()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := s.rt[id]
-	return r != nil && r.conn != nil
+	return liveRT(s.rt[id], time.Now(), stale)
 }
 
 func (s *Server) daysLeft(expire string, now time.Time) int {
@@ -274,6 +302,7 @@ func (s *Server) daysLeft(expire string, now time.Time) int {
 }
 
 func (s *Server) evalAlerts(now time.Time) {
+	stale := s.staleAfter()
 	s.store.mu.RLock()
 	as := s.store.D.Settings.Alert
 	var inputs []RuleInput
@@ -286,7 +315,7 @@ func (s *Server) evalAlerts(now time.Time) {
 			DaysLeft: s.daysLeft(n.Expire, now), TrafficUsed: n.Traffic.Used(n.Mode), TrafficQuota: uint64(n.QuotaGB * (1 << 30))}
 		s.mu.Lock()
 		r := s.rt[n.ID]
-		if r != nil && r.conn != nil && r.rep != nil {
+		if liveRT(r, now, stale) {
 			in.Online = true
 			p := r.rep
 			in.CPU = p.CPU
@@ -387,10 +416,89 @@ func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
 			if runner == "server" {
 				rname = L(lang, "服务端", "server")
 			}
-			cs = append(cs, Check{Key: key + ":down", Kind: "service", Cond: r.Fails >= need, Channels: svcR.Channels, NoRecover: svcR.NoRecover, Lang: lang,
+			ok := L(lang, "服务 "+sv.Name+" 恢复（"+rname+"）", "Service "+sv.Name+" recovered ("+rname+")")
+			cond := r.Fails >= need
+			if !contains(sv.Runners, runner) || svcStale(sv, r, now) {
+				// the runner stopped (node offline / removed from the service):
+				// its last result says nothing any more — the state is unknown,
+				// a firing alert resolves as "unknown" instead of staying frozen
+				cond = false
+				ok = L(lang, "服务 "+sv.Name+" 状态未知（"+rname+" 已停止上报检测结果）", "Service "+sv.Name+" status unknown ("+rname+" stopped reporting results)")
+				if !contains(sv.Runners, runner) {
+					delete(res, runner)
+				}
+			}
+			cs = append(cs, Check{Key: key + ":down", Kind: "service", Cond: cond, Channels: svcR.Channels, NoRecover: svcR.NoRecover, Lang: lang,
 				FireMsg: L(lang, "服务 "+sv.Name+" 故障（"+rname+"）："+r.Err, "Service "+sv.Name+" is down ("+rname+"): "+r.Err),
-				OkMsg:   L(lang, "服务 "+sv.Name+" 恢复（"+rname+"）", "Service "+sv.Name+" recovered ("+rname+")")})
+				OkMsg:   ok})
 		}
 	}
 	return cs
+}
+
+// svcStale reports whether a runner's last result is too old to mean anything:
+// no result for 3 intervals plus a minute (the runner stopped or went offline).
+func svcStale(sv *Service, r *taskRes, now time.Time) bool {
+	iv := sv.Interval
+	if iv < 10 {
+		iv = 60
+	}
+	return now.Unix()-r.At > int64(3*iv+60)
+}
+
+// unlinkNodeLocked removes a deleted node from the services it ran and the
+// ping tasks it was a source of. Caller holds the store write lock.
+func (st *Store) unlinkNodeLocked(id string) {
+	for _, sv := range st.D.Services {
+		out := []string{}
+		for _, r := range sv.Runners {
+			if r != id {
+				out = append(out, r)
+			}
+		}
+		sv.Runners = out // may end up empty: the service then runs nowhere (status unknown) until edited
+	}
+	for _, pt := range st.D.PingTasks {
+		out := []string{}
+		for _, r := range pt.Sources {
+			if r != id {
+				out = append(out, r)
+			}
+		}
+		pt.Sources = out
+	}
+}
+
+// purgeNode drops the runtime state, history, task results and alert state of
+// a deleted node (the store entry must already be gone).
+func (s *Server) purgeNode(id string) {
+	if c := s.conn(id); c != nil {
+		c.ws.Close()
+	}
+	s.mu.Lock()
+	delete(s.rt, id)
+	var keys []string
+	for sid, m := range s.svcRes {
+		if _, ok := m[id]; ok {
+			delete(m, id)
+			keys = append(keys, "s:"+sid+":"+id+":")
+		}
+	}
+	for pid, m := range s.pingRes {
+		if _, ok := m[id]; ok {
+			delete(m, id)
+			keys = append(keys, "p:"+pid+":"+id+":")
+		}
+	}
+	s.mu.Unlock()
+	s.hist.DeletePrefix("n:" + id + ":")
+	for _, k := range keys {
+		s.hist.DeletePrefix(k)
+	}
+	if s.alert.ForgetNode(id) {
+		s.mu.Lock()
+		s.alertDirty = true
+		s.mu.Unlock()
+		s.saveAlertState(false)
+	}
 }

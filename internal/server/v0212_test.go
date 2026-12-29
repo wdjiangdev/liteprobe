@@ -1,0 +1,122 @@
+package server
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wdjiangdev/liteprobe/internal/proto"
+)
+
+// alertServer is a test server with alerts on and one claimed node "n1".
+func alertServer(t *testing.T) *Server {
+	s, _ := newTestServer(t)
+	s.store.mu.Lock()
+	s.store.D.Settings.Alert.Enabled = true
+	MigrateAlert(&s.store.D.Settings.Alert)
+	s.store.D.Nodes = append(s.store.D.Nodes, &Node{ID: "n1", Name: "node-1", Token: "tok1", GroupID: s.store.D.Groups[0].ID, ResetDay: 1})
+	s.store.mu.Unlock()
+	return s
+}
+
+func TestConnectedButSilentNodeGoesOffline(t *testing.T) {
+	s := alertServer(t)
+	now := time.Now()
+	s.started = now.Add(-time.Hour)
+	s.mu.Lock()
+	s.rt["n1"] = &nodeRT{conn: &agentConn{}, rep: &proto.Report{CPU: 1}, repAt: now.Unix(), recent: map[string]*recentRing{}, lastSeq: map[string]uint64{}}
+	s.mu.Unlock()
+	s.store.D.Nodes[0].Info.LastSeen = now.Unix()
+	if !s.nodeOnline("n1") {
+		t.Fatal("fresh report must be online")
+	}
+	// connection still open, but no report for 10 minutes
+	old := now.Add(-10 * time.Minute).Unix()
+	s.mu.Lock()
+	s.rt["n1"].repAt = old
+	s.mu.Unlock()
+	s.store.D.Nodes[0].Info.LastSeen = old
+	if s.nodeOnline("n1") {
+		t.Fatal("stale report must count as offline")
+	}
+	if st := s.publicState(false); st.Nodes[0].Online || st.Nodes[0].Report != nil {
+		t.Fatalf("public state still online: %+v", st.Nodes[0])
+	}
+	s.evalAlerts(now)
+	firing := strings.Join(s.alert.Firing(), ",")
+	if !strings.Contains(firing, "n:n1:offline") {
+		t.Fatalf("offline alert not firing for a silent agent: %q", firing)
+	}
+}
+
+func TestStaleServiceResultResolvesAsUnknown(t *testing.T) {
+	s := alertServer(t)
+	now := time.Now()
+	s.store.D.Services = []*Service{{ID: "sv", Name: "web", Type: "http", Target: "https://example.com", Interval: 60, Runners: []string{"n1"}}}
+	s.mu.Lock()
+	s.svcRes["sv"] = map[string]*taskRes{"n1": {TaskResult: proto.TaskResult{Kind: "svc", ID: "sv", OK: false, Err: "timeout", At: now.Unix()}, Fails: 5}}
+	s.mu.Unlock()
+	s.evalAlerts(now)
+	if !strings.Contains(strings.Join(s.alert.Firing(), ","), "s:sv:n1:down") {
+		t.Fatal("service down alert should fire")
+	}
+	// the runner stopped: last result is 10 minutes old
+	later := now.Add(10 * time.Minute)
+	s.evalAlerts(later)
+	if len(s.alert.Firing()) != 0 {
+		t.Fatalf("stale result kept the alert frozen: %v", s.alert.Firing())
+	}
+	ev := s.alert.Recent()
+	last := ev[len(ev)-1]
+	if last.State != "resolved" || !strings.Contains(last.Message, "状态未知") {
+		t.Fatalf("want an 'unknown' resolution, got %+v", last)
+	}
+	st := s.publicStateAt(true, later)
+	if st.Services[0].Status != "unknown" || !st.Services[0].Runners[0].Stale {
+		t.Fatalf("stale service view: %+v", st.Services[0])
+	}
+}
+
+func TestDeleteNodeClearsAlertsAndTaskState(t *testing.T) {
+	s, ts := newTestServer(t)
+	s.store.mu.Lock()
+	s.store.D.Settings.Alert.Enabled = true
+	MigrateAlert(&s.store.D.Settings.Alert)
+	s.store.D.Nodes = append(s.store.D.Nodes, &Node{ID: "n1", Name: "node-1", Token: "tok1", GroupID: s.store.D.Groups[0].ID, ResetDay: 1, Info: NodeInfo{LastSeen: 1}})
+	s.store.D.Services = []*Service{{ID: "sv", Name: "web", Type: "http", Interval: 60, Runners: []string{"server", "n1"}}}
+	s.store.D.PingTasks = []*PingTask{{ID: "pt", Name: "p", Host: "example.com", Sources: []string{"n1"}}}
+	s.store.mu.Unlock()
+	now := time.Now()
+	s.started = now.Add(-time.Hour)
+	s.mu.Lock()
+	s.svcRes["sv"] = map[string]*taskRes{"n1": {TaskResult: proto.TaskResult{OK: false, At: now.Unix()}, Fails: 9}}
+	s.pingRes["pt"] = map[string]*taskRes{"n1": {}}
+	s.mu.Unlock()
+	s.hist.Add("s:sv:n1:up", now.Unix(), 0)
+	s.evalAlerts(now)
+	if len(s.alert.Firing()) < 2 {
+		t.Fatalf("want offline + service alerts firing, got %v", s.alert.Firing())
+	}
+	c, _, _ := login(t, ts, "x", "secret-pass", "")
+	if st, _ := c.do("POST", "/api/admin/node/delete", map[string]string{"id": "n1"}); st != 200 {
+		t.Fatal("delete failed")
+	}
+	if f := s.alert.Firing(); len(f) != 0 {
+		t.Fatalf("alert state of deleted node left: %v", f)
+	}
+	for _, e := range s.alert.Recent() {
+		if e.NodeID == "n1" || strings.Contains(e.Key, ":n1:") {
+			t.Fatalf("residual event: %+v", e)
+		}
+	}
+	if contains(s.store.D.Services[0].Runners, "n1") || len(s.store.D.PingTasks[0].Sources) != 0 {
+		t.Fatal("deleted node still a runner / source")
+	}
+	if _, ok := s.svcRes["sv"]["n1"]; ok || len(s.hist.Keys("s:sv:n1:")) != 0 {
+		t.Fatal("task results / history of deleted node left")
+	}
+	s.evalAlerts(now.Add(time.Minute))
+	if f := s.alert.Firing(); len(f) != 0 {
+		t.Fatalf("alerts came back: %v", f)
+	}
+}

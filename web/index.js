@@ -325,11 +325,11 @@ function render() {
   const svcs = state.services || [];
   $('#svcSection').hidden = !svcs.length;
   setHTML($('#svcBody'), svcs.map(s => {
-    const ms = s.runners && s.runners.length ? Math.min(...s.runners.filter(r => r.ok).map(r => r.ms).concat([Infinity])) : Infinity;
+    const ms = s.runners && s.runners.length ? Math.min(...s.runners.filter(r => r.ok && !r.stale).map(r => r.ms).concat([Infinity])) : Infinity;
     const st = { up: ('<span class="stxt"><span class="sdot"></span>' + $t('正常') + '</span>'), down: ('<span class="stxt"><span class="sdot off"></span>' + $t('故障') + '</span>'), unknown: ('<span class="muted">' + $t('未知') + '</span>') }[s.status];
     const cert = s.cert_days == null ? '-' : `<span class="${s.cert_days < 7 ? 'bad' : s.cert_days < 14 ? 'warn' : ''}">${$t('{0} 天', [s.cert_days])}</span>`;
     return `<tr><td>${esc(s.name)} <span class="tag">${esc(String(s.type || '').toUpperCase())}</span></td><td>${st}</td><td class="num">${ms === Infinity ? '-' : ms.toFixed(0) + 'ms'}</td><td class="num">${cert}</td>
-      <td>${(s.runners || []).map(r => `<span class="${r.ok ? 'ok' : 'bad'}" title="${esc(r.err || '')}">${esc(r.runner === '服务端' ? $t('服务端') : r.runner)}</span>`).join(' ')}</td></tr>`;
+      <td>${(s.runners || []).map(r => `<span class="${r.stale ? 'muted' : r.ok ? 'ok' : 'bad'}" title="${esc(r.stale ? $t('检测结果已过期，状态未知') : (r.err || ''))}">${esc(r.runner === '服务端' ? $t('服务端') : r.runner)}</span>`).join(' ')}</td></tr>`;
   }).join(''));
 }
 

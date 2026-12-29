@@ -94,6 +94,32 @@ func (a *Alerter) Forget(prefix string) {
 	}
 }
 
+// ForgetNode drops every alert state that belongs to a deleted node — its own
+// conditions and the service checks it ran — and its events from the recent
+// list, so nothing of it stays "firing" on the dashboard or in alert_state.json.
+// It reports whether anything was removed.
+func (a *Alerter) ForgetNode(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	changed := false
+	for k := range a.states {
+		if strings.HasPrefix(k, "n:"+id+":") || (strings.HasPrefix(k, "s:") && strings.HasSuffix(k, ":"+id+":down")) {
+			delete(a.states, k)
+			changed = true
+		}
+	}
+	keep := a.recent[:0]
+	for _, e := range a.recent {
+		if e.NodeID == id || (strings.HasPrefix(e.Key, "s:") && strings.HasSuffix(e.Key, ":"+id+":down")) {
+			changed = true
+			continue
+		}
+		keep = append(keep, e)
+	}
+	a.recent = keep
+	return changed
+}
+
 // Prune silently drops the state of conditions that are no longer evaluated
 // (rule switched off, service removed) unless keep says to hold on to them —
 // e.g. the resource alerts of a node that is offline right now, so a recovery

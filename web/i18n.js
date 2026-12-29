@@ -203,6 +203,7 @@ const I18N = {
     "正常": "Up",
     "故障": "Down",
     "未知": "Unknown",
+    "检测结果已过期，状态未知": "Result is stale, status unknown",
     "服务端": "Server",
     "实时": "Live",
     "1 小时": "1 hour",

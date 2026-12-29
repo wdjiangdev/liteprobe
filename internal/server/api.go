@@ -269,6 +269,7 @@ type SvcRunnerView struct {
 	Code   int     `json:"code,omitempty"`
 	Err    string  `json:"err,omitempty"`
 	At     int64   `json:"at"`
+	Stale  bool    `json:"stale,omitempty"` // no result for 3 intervals: status unknown
 }
 
 type SvcView struct {
@@ -304,8 +305,10 @@ type GroupView struct {
 	Name string `json:"name"`
 }
 
-func (s *Server) publicState(admin bool) State {
-	now := time.Now()
+func (s *Server) publicState(admin bool) State { return s.publicStateAt(admin, time.Now()) }
+
+func (s *Server) publicStateAt(admin bool, now time.Time) State {
+	stale := s.staleAfter()
 	s.store.mu.RLock()
 	defer s.store.mu.RUnlock()
 	st := State{Title: s.store.D.Settings.SiteTitle, Version: s.opt.Version, Admin: admin, Now: now.Unix()}
@@ -350,9 +353,10 @@ func (s *Server) publicState(admin bool) State {
 			}
 		}
 		rt := s.rt[n.ID]
+		live := liveRT(rt, now, stale)
 		for _, t := range s.store.netsFor(n) {
 			nv := NetView{Key: t.Key, Name: t.Name, Ms: -1, Avg: -1}
-			if rt != nil && rt.rep != nil && rt.conn != nil {
+			if live {
 				for _, ns := range rt.rep.Nets {
 					if ns.Key == t.Key {
 						nv.Ms, nv.Avg, nv.Loss = ns.Ms, ns.Avg, ns.Loss
@@ -364,7 +368,7 @@ func (s *Server) publicState(admin bool) State {
 			}
 			v.Nets = append(v.Nets, nv)
 		}
-		if rt != nil && rt.conn != nil {
+		if live {
 			v.Online = true
 			v.Report = rt.rep
 		}
@@ -388,8 +392,11 @@ func (s *Server) publicState(admin bool) State {
 			if runner != "server" {
 				rn = names[runner]
 			}
-			vw.Runners = append(vw.Runners, SvcRunnerView{Runner: rn, OK: r.OK, Ms: r.Ms, Code: r.Code, Err: r.Err, At: r.At})
-			if r.OK {
+			stale := svcStale(sv, r, now)
+			vw.Runners = append(vw.Runners, SvcRunnerView{Runner: rn, OK: r.OK, Ms: r.Ms, Code: r.Code, Err: r.Err, At: r.At, Stale: stale})
+			if stale {
+				// counts neither as up nor down: the runner stopped reporting
+			} else if r.OK {
 				up++
 			} else {
 				down++
@@ -585,8 +592,9 @@ func (s *Server) handleAdminData(w http.ResponseWriter, r *http.Request) {
 	}
 	online := map[string]bool{}
 	s.mu.Lock()
+	stale, now := s.staleAfter(), time.Now()
 	for id, rt := range s.rt {
-		online[id] = rt.conn != nil
+		online[id] = liveRT(rt, now, stale)
 	}
 	s.mu.Unlock()
 	delete(out, "sessions")
@@ -804,15 +812,9 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.store.D.Nodes = keep
+	s.store.unlinkNodeLocked(req.ID)
 	s.store.mu.Unlock()
-	if c := s.conn(req.ID); c != nil {
-		c.ws.Close()
-	}
-	s.mu.Lock()
-	delete(s.rt, req.ID)
-	s.mu.Unlock()
-	s.hist.DeletePrefix("n:" + req.ID + ":")
-	s.alert.Forget("n:" + req.ID + ":")
+	s.purgeNode(req.ID)
 	s.store.Save()
 	s.pushConfigAll()
 	writeJSON(w, ok())

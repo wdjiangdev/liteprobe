@@ -136,16 +136,12 @@ func (s *Server) handleNodeBatch(w http.ResponseWriter, r *http.Request) {
 		keep = append(keep, nd)
 	}
 	s.store.D.Nodes = keep
+	for _, id := range deleted {
+		s.store.unlinkNodeLocked(id)
+	}
 	s.store.mu.Unlock()
 	for _, id := range deleted {
-		if c := s.conn(id); c != nil {
-			c.ws.Close()
-		}
-		s.mu.Lock()
-		delete(s.rt, id)
-		s.mu.Unlock()
-		s.hist.DeletePrefix("n:" + id + ":")
-		s.alert.Forget("n:" + id + ":")
+		s.purgeNode(id)
 	}
 	if req.Op == "mute" {
 		for id := range sel {
