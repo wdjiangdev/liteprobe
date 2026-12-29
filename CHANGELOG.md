@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.2.21 - 2026-12-29
+
+English: The table view now shows a node's public remark (after the spec line), and the tag area is wider so two tags fit next to the name instead of the second being clipped.
+
+- **列表视图显示公开备注**。此前公开备注只在卡片视图显示，列表视图只能悬停名字看 tooltip；现在列表名称第二行规格后跟「· 公开备注」，过长省略号、悬停看全文
+- **列表标签区加宽**：标签容器上限 96px → 150px、名称列上限 230px → 300px，两个标签（如 Softbank路线 + 探针服务器）能并排完整显示，不再把第二个标签切掉一半；标签过长时省略号收尾；Service Worker 缓存 v25
+
 ## v0.2.20 - 2026-12-29
 
 English: Third batch of the v0.2.16 code review, part 1 (data safety): transient zero/drop traffic counter readings no longer recount the whole counter; legacy traffic data without a settings key recomputes instead of zeroing; a "null" data.json falls back to .bak and the first save after recovery preserves .bak; backup restore rolls data.json back if the history write fails, no longer holds the store lock during file IO, and caps total decompressed size/entry count (gzip bomb); history encoding no longer holds the lock; agent report floats are sanitized (Inf/NaN/huge clamped) before entering history; Save failures are logged instead of swallowed.

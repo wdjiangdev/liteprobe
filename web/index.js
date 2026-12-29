@@ -195,7 +195,7 @@ function table(nodes) {
     const lv = [r.load1, r.load5, r.load15].map(v => (+v || 0).toFixed(2)), load = `${lv[0]}<span class="l5"> ${lv[1]} ${lv[2]}</span>`;
     return `<tr class="${on ? '' : 'off'}" data-href="${nodeLink(n)}">
     <td class="c-name"><div class="tn">${flag(n.country)}<div class="tnm"><div class="tl1"><a href="${nodeLink(n)}" title="${esc(n.name + ((n.tags || []).length ? '\n' + $t('标签：') + n.tags.map(t => t.text).join(SEP) : '') + (n.public_remark ? '\n' + n.public_remark : ''))}">${esc(n.name)}</a>${tags ? `<span class="ttags">${tags}</span>` : ''}</div>
-      <small><span class="osv" title="${esc(n.os || '')}">${osIcon(n.os, 12)}</span>${specLine(n) || esc(osInfo(n.os).short)}</small></div></div></td>
+      <small><span class="osv" title="${esc(n.os || '')}">${osIcon(n.os, 12)}</span><span class="tspec">${specLine(n) || esc(osInfo(n.os).short)}</span>${n.public_remark ? `<span class="tremark" title="${esc(n.public_remark)}">· ${esc(n.public_remark)}</span>` : ''}</small></div></div></td>
     <td class="c-st"><div class="c2"><span class="stxt">${statusDot(n)}${on ? $t('在线') : $t('离线')}</span><small>${on ? fmtDur(r.uptime) : offFor(n)}</small></div></td>
     ${resTd('c-cpu', r.cpu || 0, load, on, $t('负载 1/5/15 分钟'))}${resTd('c-mem', mem, B(r.mem_used), on, `${B(r.mem_used)} / ${B(r.mem_total)}`)}${resTd('c-disk', disk, B(r.disk_used), on, `${B(r.disk_used)} / ${B(r.disk_total)}`)}
     <td class="c-sp"><div class="c2 sp">${udHTML(n, 'speed')}</div></td>
