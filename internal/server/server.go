@@ -67,7 +67,8 @@ type nodeRT struct {
 
 type taskRes struct {
 	proto.TaskResult
-	Fails int `json:"fails"`
+	Fails  int   `json:"fails"`
+	RecvAt int64 `json:"-"` // server time the result arrived (staleness ignores the agent clock)
 }
 
 type traceEntry struct {
@@ -444,7 +445,11 @@ func svcStale(sv *Service, r *taskRes, now time.Time) bool {
 	if iv < 10 {
 		iv = 60
 	}
-	return now.Unix()-r.At > int64(3*iv+60)
+	at := r.RecvAt
+	if at == 0 {
+		at = r.At
+	}
+	return now.Unix()-at > int64(3*iv+60)
 }
 
 // unlinkNodeLocked removes a deleted node from the services it ran and the

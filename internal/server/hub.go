@@ -565,7 +565,7 @@ func (s *Server) onTaskResult(nodeID string, tr proto.TaskResult) {
 			s.pingRes[tr.ID] = m
 		}
 		if prev := m[nodeID]; prev == nil || tr.At >= prev.At {
-			m[nodeID] = &taskRes{TaskResult: tr} // a replayed older result never replaces a newer one
+			m[nodeID] = &taskRes{TaskResult: tr, RecvAt: time.Now().Unix()} // a replayed older result never replaces a newer one
 		}
 		s.mu.Unlock()
 		k := "p:" + tr.ID + ":" + nodeID + ":"
@@ -585,7 +585,7 @@ func (s *Server) recordSvc(svcID, runner string, tr proto.TaskResult) {
 	}
 	// a replayed result older than the current state only goes to history
 	if prev := m[runner]; prev == nil || tr.At >= prev.At {
-		r := &taskRes{TaskResult: tr}
+		r := &taskRes{TaskResult: tr, RecvAt: time.Now().Unix()}
 		if !tr.OK {
 			r.Fails = 1
 			if prev != nil {

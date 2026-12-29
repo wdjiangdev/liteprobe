@@ -66,7 +66,17 @@ func TestStaleServiceResultResolvesAsUnknown(t *testing.T) {
 	if !strings.Contains(strings.Join(s.alert.Firing(), ","), "s:sv:n1:down") {
 		t.Fatal("service down alert should fire")
 	}
-	// the runner stopped: last result is 10 minutes old
+	// an agent whose clock is 10 minutes behind is not "stale" while it reports
+	s.mu.Lock()
+	s.svcRes["sv"]["n1"].At, s.svcRes["sv"]["n1"].RecvAt = now.Unix()-600, now.Unix()
+	s.mu.Unlock()
+	if st := s.publicStateAt(true, now); st.Services[0].Runners[0].Stale {
+		t.Fatal("skewed agent clock made a live result stale")
+	}
+	// the runner stopped: last result arrived 10 minutes ago
+	s.mu.Lock()
+	s.svcRes["sv"]["n1"].RecvAt = now.Unix()
+	s.mu.Unlock()
 	later := now.Add(10 * time.Minute)
 	s.evalAlerts(later)
 	if len(s.alert.Firing()) != 0 {
