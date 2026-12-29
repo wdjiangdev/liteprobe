@@ -254,9 +254,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		case proto.TypeTaskResult:
 			var res []proto.TaskResult
 			if json.Unmarshal(env.D, &res) == nil {
-				for _, tr := range res {
-					s.onTaskResult(node.ID, tr)
-				}
+				s.onTaskResults(node.ID, res)
 			}
 		case proto.TypeInfo:
 			var h proto.Hello
@@ -421,12 +419,30 @@ func (s *Store) claimPending(h proto.Hello, remote string) *Node {
 	return nil
 }
 
+// Limits on what one agent can make the server keep: latency keys per report
+// and task results per frame. Only keys/IDs the node was configured with are
+// accepted at all, so these only bound a misbehaving agent further.
+const (
+	maxNetKeys        = 16
+	maxResultsPerMsg  = 1000
+	maxResultAge      = 24 * time.Hour // older replayed results are dropped
+	maxResultFutureSk = 5 * time.Second
+)
+
 func (s *Server) onReport(id string, rep *proto.Report) {
 	now := time.Now()
-	ts := now.Unix()
+	ts := now.Unix() // history uses the server's receive time, never the agent clock
 	s.store.mu.RLock()
-	if n := s.store.node(id); n != nil && n.NoNets {
-		rep.Nets = nil // carrier probes are off for this node: keep no stale values or history
+	if n := s.store.node(id); n != nil {
+		if n.NoNets {
+			rep.Nets = nil // carrier probes are off for this node: keep no stale values or history
+		} else {
+			allowed := map[string]bool{}
+			for _, t := range s.store.netsFor(n) {
+				allowed[t.Key] = true
+			}
+			rep.Nets = filterNets(rep.Nets, allowed)
+		}
 	}
 	s.store.mu.RUnlock()
 	s.mu.Lock()
@@ -482,6 +498,58 @@ func (s *Server) onReport(id string, rep *proto.Report) {
 	s.store.mu.Unlock()
 }
 
+// filterNets keeps the latency stats of configured keys only (each once, at
+// most maxNetKeys): an agent cannot create history series of its choosing.
+func filterNets(in []proto.NetStat, allowed map[string]bool) []proto.NetStat {
+	var out []proto.NetStat
+	seen := map[string]bool{}
+	for _, ns := range in {
+		if !allowed[ns.Key] || seen[ns.Key] || len(out) >= maxNetKeys {
+			continue
+		}
+		seen[ns.Key] = true
+		out = append(out, ns)
+	}
+	return out
+}
+
+// onTaskResults validates one frame of task results: only services this node
+// runs and ping tasks it is a source of are accepted, at most
+// maxResultsPerMsg per frame; timestamps are clamped to the server clock
+// (future → now) and results older than maxResultAge are dropped.
+func (s *Server) onTaskResults(nodeID string, res []proto.TaskResult) {
+	if len(res) > maxResultsPerMsg {
+		res = res[len(res)-maxResultsPerMsg:]
+	}
+	svc, ping := map[string]bool{}, map[string]bool{}
+	s.store.mu.RLock()
+	for _, sv := range s.store.D.Services {
+		if contains(sv.Runners, nodeID) {
+			svc[sv.ID] = true
+		}
+	}
+	for _, pt := range s.store.D.PingTasks {
+		if contains(pt.Sources, nodeID) {
+			ping[pt.ID] = true
+		}
+	}
+	s.store.mu.RUnlock()
+	now := time.Now()
+	for _, tr := range res {
+		if (tr.Kind == "svc" && !svc[tr.ID]) || (tr.Kind == "ping" && !ping[tr.ID]) {
+			continue
+		}
+		if tr.At == 0 || tr.At > now.Add(maxResultFutureSk).Unix() {
+			tr.At = now.Unix()
+		}
+		if tr.At < now.Add(-maxResultAge).Unix() {
+			continue
+		}
+		tr.Err = clip(tr.Err, 300)
+		s.onTaskResult(nodeID, tr)
+	}
+}
+
 func (s *Server) onTaskResult(nodeID string, tr proto.TaskResult) {
 	if tr.At == 0 {
 		tr.At = time.Now().Unix()
@@ -496,7 +564,9 @@ func (s *Server) onTaskResult(nodeID string, tr proto.TaskResult) {
 			m = map[string]*taskRes{}
 			s.pingRes[tr.ID] = m
 		}
-		m[nodeID] = &taskRes{TaskResult: tr}
+		if prev := m[nodeID]; prev == nil || tr.At >= prev.At {
+			m[nodeID] = &taskRes{TaskResult: tr} // a replayed older result never replaces a newer one
+		}
 		s.mu.Unlock()
 		k := "p:" + tr.ID + ":" + nodeID + ":"
 		if tr.OK {
@@ -513,18 +583,20 @@ func (s *Server) recordSvc(svcID, runner string, tr proto.TaskResult) {
 		m = map[string]*taskRes{}
 		s.svcRes[svcID] = m
 	}
-	prev := m[runner]
-	r := &taskRes{TaskResult: tr}
-	if !tr.OK {
-		r.Fails = 1
-		if prev != nil {
-			r.Fails = prev.Fails + 1
+	// a replayed result older than the current state only goes to history
+	if prev := m[runner]; prev == nil || tr.At >= prev.At {
+		r := &taskRes{TaskResult: tr}
+		if !tr.OK {
+			r.Fails = 1
+			if prev != nil {
+				r.Fails = prev.Fails + 1
+			}
 		}
+		if r.CertExpiry == 0 && prev != nil {
+			r.CertExpiry = prev.CertExpiry
+		}
+		m[runner] = r
 	}
-	if r.CertExpiry == 0 && prev != nil {
-		r.CertExpiry = prev.CertExpiry
-	}
-	m[runner] = r
 	s.mu.Unlock()
 	k := "s:" + svcID + ":" + runner + ":"
 	up := 0.0

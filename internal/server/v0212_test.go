@@ -120,3 +120,42 @@ func TestDeleteNodeClearsAlertsAndTaskState(t *testing.T) {
 		t.Fatalf("alerts came back: %v", f)
 	}
 }
+
+func TestAgentDataLimits(t *testing.T) {
+	s := alertServer(t)
+	s.store.D.Services = []*Service{{ID: "sv", Name: "web", Type: "http", Interval: 60, Runners: []string{"n1"}}, {ID: "other", Name: "x", Type: "http", Interval: 60, Runners: []string{"server"}}}
+	s.store.D.PingTasks = []*PingTask{{ID: "pt", Name: "p", Host: "example.com", Sources: []string{"n1"}}}
+	s.mu.Lock()
+	s.rt["n1"] = &nodeRT{conn: &agentConn{}, recent: map[string]*recentRing{}, lastSeq: map[string]uint64{}}
+	s.mu.Unlock()
+
+	// latency keys: only configured ones (ct/cu/cm by default), each once
+	nets := []proto.NetStat{{Key: "ct", Avg: 1, Seq: 1}, {Key: "ct", Avg: 2, Seq: 2}}
+	for i := 0; i < 50; i++ {
+		nets = append(nets, proto.NetStat{Key: "junk" + itoa(i), Avg: 1, Seq: 1})
+	}
+	s.onReport("n1", &proto.Report{Nets: nets})
+	if len(s.rt["n1"].rep.Nets) != 1 || len(s.rt["n1"].recent) != 1 || len(s.hist.Keys("n:n1:lat_junk")) != 0 {
+		t.Fatalf("unconfigured latency keys accepted: %+v", s.rt["n1"].rep.Nets)
+	}
+
+	now := time.Now().Unix()
+	s.onTaskResults("n1", []proto.TaskResult{
+		{Kind: "svc", ID: "sv", OK: true, At: now + 86400*365},       // future → clamped to now
+		{Kind: "svc", ID: "other", OK: false, At: now},               // not a runner of it
+		{Kind: "svc", ID: "nope", OK: false, At: now},                // no such service
+		{Kind: "ping", ID: "pt", OK: true, Ms: 5, At: now - 3*86400}, // too old
+		{Kind: "ping", ID: "ghost", OK: true, At: now},
+	})
+	if r := s.svcRes["sv"]["n1"]; r == nil || r.At > now+5 {
+		t.Fatalf("future timestamp not clamped: %+v", r)
+	}
+	if s.svcRes["other"] != nil || s.svcRes["nope"] != nil || s.pingRes["ghost"] != nil || s.pingRes["pt"] != nil {
+		t.Fatal("results for unknown / unassigned / too old tasks accepted")
+	}
+	// a replayed older result never replaces the current state
+	s.onTaskResults("n1", []proto.TaskResult{{Kind: "svc", ID: "sv", OK: false, Err: "old", At: now - 600}})
+	if r := s.svcRes["sv"]["n1"]; !r.OK || r.Fails != 0 {
+		t.Fatalf("older replay replaced newer state: %+v", r)
+	}
+}

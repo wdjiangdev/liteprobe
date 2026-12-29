@@ -128,3 +128,26 @@ func TestResizeKeepsNewest(t *testing.T) {
 		t.Fatalf("shrink: %d", n)
 	}
 }
+
+func TestLateSamplesDoNotPolluteHistory(t *testing.T) {
+	s := NewSeries()
+	base := int64(1_800_000_000) / FineStep * FineStep
+	s.Add(base, 10)
+	s.Add(base+60, 20)
+	s.Add(base+125, 30) // minute 2 in progress
+	s.Add(base+5, 99)   // late sample for minute 0 (has data): ignored
+	s.Add(base+130, 40) // minute 2 continues normally
+	s.Tick(base + 200)
+	pts := s.Fine.Range(base, base+120)
+	if len(pts) != 3 || pts[0].V != 10 || pts[1].V != 20 || pts[2].V != 35 {
+		t.Fatalf("history polluted by a late sample: %+v", pts)
+	}
+	// a late sample for an empty minute fills the gap
+	s.Add(base+300, 1)
+	s.Add(base+400, 2)
+	s.Add(base+250, 7) // minute 4 had no data
+	s.Tick(base + 500)
+	if p := s.Fine.Range(base+240, base+240); len(p) != 1 || p[0].V != 7 {
+		t.Fatalf("gap not filled: %+v", p)
+	}
+}

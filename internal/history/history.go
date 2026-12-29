@@ -106,6 +106,20 @@ func (r *Ring) Put(ts int64, v float32) {
 	r.Vals[slot%n] = v
 }
 
+// fillGap writes v at ts only when that slot is inside the ring, not newer
+// than the head, and holds no data yet.
+func (r *Ring) fillGap(ts int64, v float32) {
+	slot := ts / r.Step
+	n := int64(len(r.Vals))
+	if r.Head == 0 || slot > r.Head || slot <= r.Head-n || slot < 0 {
+		return
+	}
+	if x := r.Vals[slot%n]; x == x { // not NaN: keep the existing value
+		return
+	}
+	r.Vals[slot%n] = v
+}
+
 // Point is a [unix ts, value] pair; value NaN means no data.
 type Point struct {
 	T int64
@@ -173,7 +187,15 @@ func (s *Series) Add(ts int64, v float64) {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return
 	}
-	if fs, avg, ok := s.FB.add(ts/FineStep, v); ok {
+	slot := ts / FineStep
+	if (s.FB.Count > 0 && slot < s.FB.Slot) || (s.Fine.Head > 0 && slot <= s.Fine.Head) {
+		// a late (out-of-order) sample, e.g. a replayed backlog: it must not
+		// flush or restart the minute in progress nor overwrite existing data,
+		// so it only fills a minute that has no data yet
+		s.Fine.fillGap(slot*FineStep, float32(v))
+		return
+	}
+	if fs, avg, ok := s.FB.add(slot, v); ok {
 		s.commitFine(fs, avg)
 	}
 }
