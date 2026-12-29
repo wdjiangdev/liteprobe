@@ -17,7 +17,7 @@ func TestCollectorFakeProc(t *testing.T) {
 	w("loadavg", "0.50 0.40 0.30 2/345 999\n")
 	w("stat", "cpu  100 0 100 800 0 0 0 0 0 0\n")
 	w("meminfo", "MemTotal:       2000 kB\nMemFree:         500 kB\nMemAvailable:   1000 kB\nSwapTotal: 100 kB\nSwapFree: 50 kB\n")
-	w("net/dev", "Inter-|\n face |\n    lo: 999 0 0 0 0 0 0 0 999 0 0 0 0 0 0 0\n  eth0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\ndocker0: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\n  fov1: 700 0 0 0 0 0 0 0 900 0 0 0 0 0 0 0\n")
+	w("net/dev", "Inter-|\n face |\n    lo: 999 0 0 0 0 0 0 0 999 0 0 0 0 0 0 0\n  eth0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\ndocker0: 5 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0\n  fov1: 700 0 0 0 0 0 0 0 900 0 0 0 0 0 0 0\n bond0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\neth0.10: 30 0 0 0 0 0 0 0 30 0 0 0 0 0 0 0\n  ppp0: 40 0 0 0 0 0 0 0 40 0 0 0 0 0 0 0\n")
 	w("net/tcp", "header\na\nb\n")
 	c := &Collector{Proc: d, Root: "/"}
 	c.Collect()
@@ -33,9 +33,22 @@ func TestCollectorFakeProc(t *testing.T) {
 		t.Fatalf("mem: %d %d", r.MemTotal, r.MemUsed)
 	}
 	if r.NetInTotal != 1000 || r.NetOutTotal != 2000 {
-		t.Fatalf("net (lo/docker/fov must be skipped): %d %d", r.NetInTotal, r.NetOutTotal)
+		t.Fatalf("net (lo/docker/fov/bond/vlan/ppp must be skipped): %d %d", r.NetInTotal, r.NetOutTotal)
 	}
 	if r.TCPConns != 2 {
 		t.Fatalf("tcp conns: %d", r.TCPConns)
+	}
+}
+
+func TestSkipVirtualIfaces(t *testing.T) {
+	for _, n := range []string{"lo", "docker0", "veth1a2b", "fov12", "bond0", "team0", "vlan100", "eth0.100", "ppp0", "tun0", "wg0", "ifb0", "gre0", "sit0", "vxlan.calico", "macvlan0", "br-abc"} {
+		if !skipIface(n) {
+			t.Errorf("%s should be skipped", n)
+		}
+	}
+	for _, n := range []string{"eth0", "ens3", "enp1s0", "eno1", "venet0", "wlan0", "ib0", "eth1"} {
+		if skipIface(n) {
+			t.Errorf("%s should be counted", n)
+		}
 	}
 }

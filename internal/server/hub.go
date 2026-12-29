@@ -476,7 +476,7 @@ func (s *Server) onReport(id string, rep *proto.Report) {
 
 	s.store.mu.Lock()
 	if n := s.store.node(id); n != nil {
-		n.Traffic.Update(rep.NetInTotal, rep.NetOutTotal, rep.Uptime, now.In(s.tz()), n.ResetDay)
+		n.Traffic.UpdateCfg(rep.NetInTotal, rep.NetOutTotal, rep.Uptime, now.In(s.tz()), n.ResetDay, s.trafficCfg(n), s.trafficInteg(id))
 		n.Info.LastSeen = ts
 	}
 	s.store.mu.Unlock()

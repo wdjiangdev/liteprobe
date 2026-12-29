@@ -264,16 +264,28 @@ func (c *Collector) netCounters() (in, out uint64) {
 	return
 }
 
+// skipPrefixes are interfaces whose traffic is not counted. Summing them
+// would count the same bytes twice: they are virtual and their packets also
+// cross a physical interface (bridges, container veths, tunnels, VPNs) or
+// they aggregate physical ones (bond/team) or ride on one (VLANs, PPPoE).
+//
+// fov* are fanout's veth pairs: their traffic already crosses the physical
+// interface, and they are recreated often (counters reset), which used to
+// inflate monthly traffic by orders of magnitude (v0.2.5).
+var skipPrefixes = []string{
+	"lo", "docker", "veth", "br-", "virbr", "cni", "flannel", "kube", "tun", "tap", "wg", "zt", "tailscale", "dummy", "vmbr", "lxc", "cali", "fov",
+	"bond", "team", "vlan", "ppp", "ifb", "gre", "gretap", "erspan", "ip6gre", "ip6tnl", "ip_vti", "ip6_vti", "ipip", "sit", "vxlan", "geneve",
+	"macvlan", "macvtap", "ipvlan", "nlmon", "vrf", "warp", "nebula", "utun",
+}
+
 func skipIface(n string) bool {
-	// fov* are fanout's veth pairs: their traffic already crosses the
-	// physical interface, and they are recreated often (counters reset),
-	// which used to inflate monthly traffic by orders of magnitude.
-	for _, p := range []string{"lo", "docker", "veth", "br-", "virbr", "cni", "flannel", "kube", "tun", "tap", "wg", "zt", "tailscale", "dummy", "vmbr", "lxc", "cali", "fov"} {
+	for _, p := range skipPrefixes {
 		if strings.HasPrefix(n, p) {
 			return true
 		}
 	}
-	return false
+	// VLAN sub-interfaces (eth0.100) carry traffic also counted on eth0
+	return strings.Contains(n, ".")
 }
 
 func (c *Collector) connCount(file string) int {

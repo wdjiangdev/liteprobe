@@ -739,6 +739,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		s.hist.Resize()
 	}
 	s.setLoc()
+	s.realignTraffic()
 	s.store.Save()
 	s.pushConfigAll()
 	writeJSON(w, ok())
@@ -788,6 +789,9 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Traffic.PeriodStart == -1 { // manual reset request from UI
 		n.Traffic.In, n.Traffic.Out = 0, 0
+	}
+	if n.Traffic.PeriodStart > 0 { // reset day edited: move the boundary, keep the counted traffic
+		n.Traffic.Align(time.Now().In(s.tz()), n.ResetDay, s.trafficCfg(n), s.trafficInteg(n.ID))
 	}
 	if n.Mute {
 		s.alert.Forget("n:" + n.ID + ":")

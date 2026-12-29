@@ -48,9 +48,11 @@ func TestTrafficCounterResetAndRollover(t *testing.T) {
 	if tr.Used("sum") != 3500 || tr.Used("max") != 2400 || tr.Used("in") != 2400 || tr.Used("out") != 1100 {
 		t.Fatalf("modes wrong")
 	}
-	// next billing period: counters zeroed, delta from last raw still counted into new period
+	// next billing period: counters zeroed; an increment spanning the boundary
+	// is split by time (last reading 30s before, this one 30s after → half)
+	tr.Update(400, 100, 99940, time.Date(2026, 5, 31, 23, 59, 30, 0, loc), 1)
 	tr.Update(1400, 600, 100000, time.Date(2026, 6, 1, 0, 0, 30, 0, loc), 1)
-	if tr.In != 1000 || tr.Out != 500 {
+	if tr.In != 500 || tr.Out != 250 {
 		t.Fatalf("rollover: %+v", tr)
 	}
 	if tr.PeriodStart != time.Date(2026, 6, 1, 0, 0, 0, 0, loc).Unix() {
@@ -84,5 +86,63 @@ func TestTrafficInterfaceChurnDoesNotInflate(t *testing.T) {
 	tr.Update(1_000_000, 1_000_000, 0, d.Add(4*time.Minute), 1)
 	if tr.In != 150_000_000 || tr.Out != 150_000_000 {
 		t.Fatalf("zero uptime inflated traffic: %+v", tr)
+	}
+}
+
+func TestTrafficSplitAcrossBoundaryAfterGap(t *testing.T) {
+	loc := time.UTC
+	var tr Traffic
+	tr.Update(0, 0, 1000, time.Date(2026, 5, 31, 18, 0, 0, 0, loc), 1)
+	// agent was away for 12 hours, 6 of them in the new period
+	tr.Update(1200, 2400, 44200, time.Date(2026, 6, 1, 6, 0, 0, 0, loc), 1)
+	if tr.In != 600 || tr.Out != 1200 {
+		t.Fatalf("split: %+v", tr)
+	}
+}
+
+func TestTrafficSettingsChangeRecomputes(t *testing.T) {
+	loc := time.UTC
+	// 1 GB/day steady traffic history
+	perDay := uint64(1 << 30)
+	integ := func(from, to int64) (uint64, uint64) {
+		d := uint64(to-from) * perDay / 86400
+		return d, d / 2
+	}
+	var tr Traffic
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 12, 0, 0, 0, loc) }
+	tr.UpdateCfg(0, 0, 1000, day(1), 1, "1|UTC", integ)
+	tr.UpdateCfg(28*perDay, 14*perDay, 2000, day(29), 1, "1|UTC", integ) // 28 days counted
+	if tr.In != 28*perDay {
+		t.Fatalf("setup: %+v", tr)
+	}
+	// reset day moved 1 → 15 on the 29th: the period now starts Dec 15 00:00,
+	// so the 14 days before it come off — the counter is not zeroed
+	tr.Align(day(29), 15, "15|UTC", integ)
+	want := 14 * perDay
+	if tr.In != want || tr.PeriodStart != time.Date(2026, 12, 15, 0, 0, 0, 0, loc).Unix() {
+		t.Fatalf("reset day change: in=%d want %d (%+v)", tr.In, want, tr)
+	}
+	// and back to 1: the days in between are added again from history
+	tr.Align(day(29), 1, "1|UTC", integ)
+	if tr.In != 28*perDay || tr.PeriodStart != time.Date(2026, 12, 1, 0, 0, 0, 0, loc).Unix() {
+		t.Fatalf("back to day 1: %d", tr.In)
+	}
+	// timezone change moves the start a few hours, never zeroes
+	east := time.FixedZone("UTC+8", 8*3600)
+	before := tr.In
+	tr.Align(day(29).In(east), 1, "1|UTC+8", integ)
+	if tr.In == 0 || tr.In > before+perDay {
+		t.Fatalf("tz change: %d (before %d)", tr.In, before)
+	}
+	// a natural rollover with unchanged settings still starts from zero
+	tr.UpdateCfg(29*perDay, 15*perDay, 3000, time.Date(2027, 1, 1, 0, 0, 1, 0, east), 1, "1|UTC+8", integ)
+	if tr.PeriodStart != time.Date(2027, 1, 1, 0, 0, 0, 0, east).Unix() || tr.In > perDay {
+		t.Fatalf("rollover after tz change: %+v", tr)
+	}
+	// legacy data without a settings key adopts the key without recomputing
+	old := Traffic{PeriodStart: time.Date(2026, 12, 1, 0, 0, 0, 0, loc).Unix(), In: 5, Out: 6, HasLast: true}
+	old.Align(day(29), 1, "1|UTC", integ)
+	if old.In != 5 || old.Out != 6 || old.Cfg != "1|UTC" {
+		t.Fatalf("legacy: %+v", old)
 	}
 }
