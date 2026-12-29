@@ -19,7 +19,7 @@ import (
 
 func TestClientIPTrustedProxies(t *testing.T) {
 	def, _ := ParseTrustedProxies(DefaultTrustedProxies)
-	dock, err := ParseTrustedProxies("127.0.0.1,::1,172.17.0.4")
+	dock, err := ParseTrustedProxies("127.0.0.1,::1,10.0.0.9")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestClientIPTrustedProxies(t *testing.T) {
 		// trusted peer
 		{"127.0.0.1:5555", map[string]string{"CF-Connecting-IP": "1.2.3.4"}, "def", "1.2.3.4"},
 		{"[::1]:5555", map[string]string{"X-Real-IP": "2001:db8::1"}, "def", "2001:db8::1"},
-		{"172.17.0.4:5555", map[string]string{"CF-Connecting-IP": "198.51.100.7"}, "dock", "198.51.100.7"},
+		{"10.0.0.9:5555", map[string]string{"CF-Connecting-IP": "198.51.100.7"}, "dock", "198.51.100.7"},
 		{"127.0.0.1:5555", map[string]string{"CF-Connecting-IP": "not-an-ip", "X-Forwarded-For": "9.9.9.9, 5.6.7.8, 127.0.0.1"}, "def", "5.6.7.8"},
 		{"127.0.0.1:5555", map[string]string{"X-Forwarded-For": "9.9.9.9"}, "def", "9.9.9.9"},
 		{"127.0.0.1:5555", nil, "def", "127.0.0.1"},
