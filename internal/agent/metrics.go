@@ -220,13 +220,24 @@ func (c *Collector) cpuPercent() float64 {
 			idle += v
 		}
 	}
-	var pct float64
-	if c.lastTotal > 0 && total > c.lastTotal {
-		dt, di := total-c.lastTotal, idle-c.lastIdle
-		pct = float64(dt-di) / float64(dt) * 100
-	}
+	pct := cpuPctFromCounters(c.lastTotal, c.lastIdle, total, idle)
 	c.lastTotal, c.lastIdle = total, idle
 	return clamp(pct)
+}
+
+// cpuPctFromCounters computes busy percent between two /proc/stat samples.
+// Counter wrap/reset (either counter going backwards, or idle advancing more
+// than total) yields 0 for this frame instead of a bogus negative/>100 value
+// from unsigned underflow; the next frame uses the new baseline.
+func cpuPctFromCounters(lastTotal, lastIdle, total, idle uint64) float64 {
+	if lastTotal == 0 || total <= lastTotal || idle < lastIdle {
+		return 0
+	}
+	dt, di := total-lastTotal, idle-lastIdle
+	if di > dt {
+		return 0
+	}
+	return float64(dt-di) / float64(dt) * 100
 }
 
 func clamp(v float64) float64 {

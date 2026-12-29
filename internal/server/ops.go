@@ -640,6 +640,7 @@ type dashTask struct {
 // dashTaskWindow is how far back a task's average latency is taken from
 // history: about the 100 probes its loss figure covers, 10 to 60 minutes.
 func dashTaskWindow(interval int) time.Duration {
+	interval = clampRange(interval, 1, maxPingIntervalSec, 30)
 	w := time.Duration(interval*100) * time.Second
 	if w < 10*time.Minute {
 		w = 10 * time.Minute
@@ -653,10 +654,7 @@ func dashTaskWindow(interval int) time.Duration {
 // pingStale reports whether a ping task result is too old to rank: no result
 // for 3 intervals plus a minute.
 func pingStale(pt *PingTask, r *taskRes, now time.Time) bool {
-	iv := pt.Interval
-	if iv < 5 {
-		iv = 30
-	}
+	iv := clampRange(pt.Interval, 5, maxPingIntervalSec, 30)
 	at := r.RecvAt
 	if at == 0 {
 		at = r.At

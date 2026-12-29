@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -24,28 +25,89 @@ type agentConn struct {
 	nodeID string
 	arch   string
 	closed chan struct{}
+
+	// pendingCfg holds the newest unsent config frame. Config pushes
+	// coalesce into this slot instead of queueing (or being dropped when
+	// the send queue is full): only the latest config matters.
+	cfgMu      sync.Mutex
+	pendingCfg []byte
+	cfgWake    chan struct{}
 }
 
 func (c *agentConn) push(t string, v any) {
 	b, err := proto.Encode(t, v)
 	if err != nil {
+		log.Printf("push %s to node %s: encode: %v", t, c.nodeID, err)
+		return
+	}
+	if t == proto.TypeConfig {
+		c.cfgMu.Lock()
+		c.pendingCfg = b // replace any unsent older config
+		c.cfgMu.Unlock()
+		select {
+		case c.cfgWake <- struct{}{}:
+		default: // writer already signalled; it will pick up the newest
+		}
 		return
 	}
 	select {
 	case c.send <- b:
-	default: // slow agent: drop
+	default: // slow agent: drop, but never silently
+		log.Printf("push %s to node %s dropped: send queue full", t, c.nodeID)
 	}
+}
+
+// takePendingCfg returns and clears the coalesced config frame, if any.
+func (c *agentConn) takePendingCfg() []byte {
+	c.cfgMu.Lock()
+	defer c.cfgMu.Unlock()
+	b := c.pendingCfg
+	c.pendingCfg = nil
+	return b
+}
+
+func (c *agentConn) writeFrame(b []byte) bool {
+	c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := c.ws.WriteMessage(websocket.TextMessage, b); err != nil {
+		c.ws.Close()
+		return false
+	}
+	return true
 }
 
 func (c *agentConn) writer() {
 	ping := time.NewTicker(30 * time.Second)
 	defer ping.Stop()
 	for {
+		// Queued frames (welcome first of all) go before a coalesced
+		// config, so the welcome is always the first message.
 		select {
 		case b := <-c.send:
-			c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := c.ws.WriteMessage(websocket.TextMessage, b); err != nil {
-				c.ws.Close()
+			if !c.writeFrame(b) {
+				return
+			}
+			continue
+		default:
+		}
+		select {
+		case b := <-c.send:
+			if !c.writeFrame(b) {
+				return
+			}
+		case <-c.cfgWake:
+			// drain anything queued meanwhile before the config
+		drain:
+			for {
+				select {
+				case b := <-c.send:
+					if !c.writeFrame(b) {
+						return
+					}
+				default:
+					break drain
+				}
+			}
+			if b := c.takePendingCfg(); b != nil && !c.writeFrame(b) {
 				return
 			}
 		case <-ping.C:
@@ -104,6 +166,33 @@ func ipTrusted(ip net.IP, trusted []*net.IPNet) bool {
 	return false
 }
 
+// peerIP is the TCP peer address of r (nil when unparseable).
+func peerIP(r *http.Request) net.IP {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		h = r.RemoteAddr
+	}
+	return net.ParseIP(h)
+}
+
+// requestHTTPS reports whether the visitor-facing scheme is https: either
+// TLS terminated here, or a trusted proxy says so via X-Forwarded-Proto.
+// The header from an untrusted peer is ignored — anyone could otherwise
+// flip cookie Secure flags and generated base URLs by setting it.
+func (s *Server) requestHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if !ipTrusted(peerIP(r), s.trusted) {
+		return false
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if i := strings.IndexByte(proto, ','); i >= 0 {
+		proto = proto[:i] // first hop is the visitor-facing scheme
+	}
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
 // clientIP returns the visitor address. Forwarding headers (CF-Connecting-IP,
 // X-Real-IP, X-Forwarded-For) are only believed when the TCP peer is a trusted
 // proxy; anyone else could put any address in them.
@@ -114,7 +203,7 @@ func clientIPFrom(r *http.Request, trusted []*net.IPNet) string {
 	if err != nil {
 		h = r.RemoteAddr
 	}
-	peer := net.ParseIP(h)
+	peer := peerIP(r)
 	if !ipTrusted(peer, trusted) {
 		if peer != nil {
 			return peer.String()
@@ -180,7 +269,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		ws.Close()
 		return
 	}
-	c := &agentConn{ws: ws, send: make(chan []byte, 64), nodeID: node.ID, arch: hello.Arch, closed: make(chan struct{})}
+	c := &agentConn{ws: ws, send: make(chan []byte, 64), nodeID: node.ID, arch: hello.Arch, closed: make(chan struct{}), cfgWake: make(chan struct{}, 1)}
 	go c.writer()
 
 	s.store.mu.Lock()

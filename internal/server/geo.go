@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	_ "embed"
 )
@@ -76,6 +78,36 @@ func geoAddr(info NodeInfo, remote string) string {
 
 var geoBusy sync.Map // node id -> struct{}: one lookup per node at a time
 
+// geoFails is a negative cache: node+IP -> failure count and next retry
+// time, so a dead provider (or an unresolvable IP) is not hammered by the
+// 2-minute retry loop and every reconnect.
+type geoFailState struct {
+	fails int
+	next  time.Time
+}
+
+var geoFails sync.Map
+var geoFailN atomic.Int64
+
+const geoFailMaxEntries = 4096
+
+// geoBackoff is the wait after the n-th consecutive failure: 2m doubling,
+// capped at 1h.
+func geoBackoff(fails int) time.Duration {
+	if fails < 1 {
+		fails = 1
+	}
+	d := 2 * time.Minute << min(fails-1, 5)
+	if d > time.Hour {
+		d = time.Hour
+	}
+	return d
+}
+
+func geoFailKey(s *Server, nodeID, ip string) string {
+	return fmt.Sprintf("%p/%s/%s", s, nodeID, ip)
+}
+
 // lookupCountry resolves a public IP to an ISO country code using free public
 // endpoints and stores it as the node's detected country. A manual override
 // (Node.Country) still wins when displayed. Disable in settings if unwanted.
@@ -87,29 +119,53 @@ func (s *Server) lookupCountry(nodeID, ip string) {
 	if _, busy := geoBusy.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
-	cc := ""
-	for _, p := range geoProviders {
-		if c := strings.ToUpper(strings.TrimSpace(p(ip))); ccRe.MatchString(c) {
-			cc = c
-			break
+	defer geoBusy.Delete(key)
+	// Bounded loop instead of recursion: if the node's address keeps
+	// changing mid-lookup, follow it at most a few times per call; the
+	// periodic retry picks up anything left over.
+	for attempt := 0; attempt < 3; attempt++ {
+		fk := geoFailKey(s, nodeID, ip)
+		if v, ok := geoFails.Load(fk); ok && time.Now().Before(v.(geoFailState).next) {
+			return // negative cache: still backing off for this IP
 		}
-	}
-	// persisted by the periodic save (every minute); no extra goroutine writing
-	// the data file here. The node's address may have changed while the lookup
-	// ran: only write when it still matches, otherwise look the new one up.
-	s.store.mu.Lock()
-	again := ""
-	if n := s.store.node(nodeID); n != nil {
-		if cur := geoAddr(n.Info, ""); cur != "" && cur != ip {
-			again = cur
-		} else if cc != "" {
-			n.Info.Country = cc
+		cc := ""
+		for _, p := range geoProviders {
+			if c := strings.ToUpper(strings.TrimSpace(p(ip))); ccRe.MatchString(c) {
+				cc = c
+				break
+			}
 		}
-	}
-	s.store.mu.Unlock()
-	geoBusy.Delete(key)
-	if again != "" {
-		s.lookupCountry(nodeID, again)
+		if cc != "" {
+			if _, loaded := geoFails.LoadAndDelete(fk); loaded {
+				geoFailN.Add(-1)
+			}
+		} else {
+			fails := 1
+			if v, ok := geoFails.Load(fk); ok {
+				fails = v.(geoFailState).fails + 1
+			} else if geoFailN.Add(1) > geoFailMaxEntries {
+				geoFails.Range(func(k, _ any) bool { geoFails.Delete(k); return true })
+				geoFailN.Store(1)
+			}
+			geoFails.Store(fk, geoFailState{fails: fails, next: time.Now().Add(geoBackoff(fails))})
+		}
+		// persisted by the periodic save (every minute); no extra goroutine writing
+		// the data file here. The node's address may have changed while the lookup
+		// ran: only write when it still matches, otherwise look the new one up.
+		s.store.mu.Lock()
+		again := ""
+		if n := s.store.node(nodeID); n != nil {
+			if cur := geoAddr(n.Info, ""); cur != "" && cur != ip {
+				again = cur
+			} else if cc != "" {
+				n.Info.Country = cc
+			}
+		}
+		s.store.mu.Unlock()
+		if again == "" {
+			return
+		}
+		ip = again
 	}
 }
 

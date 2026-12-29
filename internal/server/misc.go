@@ -198,10 +198,7 @@ func (s *Server) runServerChecks(now time.Time) {
 		if next, ok := s.svcNext[sv.ID]; ok && now.Before(next) {
 			continue
 		}
-		iv := sv.Interval
-		if iv < 10 {
-			iv = 60
-		}
+		iv := clampRange(sv.Interval, 10, maxSvcIntervalSec, 60)
 		s.svcNext[sv.ID] = now.Add(time.Duration(iv) * time.Second)
 		due = append(due, *sv)
 	}
@@ -212,7 +209,11 @@ func (s *Server) runServerChecks(now time.Time) {
 		go func() {
 			svcSem <- struct{}{}
 			defer func() { <-svcSem }()
-			r := probe.Check(sv.Type, sv.Target, sv.Keyword, time.Duration(sv.Timeout)*time.Second, sv.Insecure, sv.NoFollow)
+			to := sv.Timeout
+			if to <= 0 || to > maxSvcTimeoutSec {
+				to = 10
+			}
+			r := probe.Check(sv.Type, sv.Target, sv.Keyword, time.Duration(to)*time.Second, sv.Insecure, sv.NoFollow)
 			s.recordSvc(sv.ID, "server", proto.TaskResult{Kind: "svc", ID: sv.ID, OK: r.OK, Ms: r.Ms, Code: r.Code, Err: r.Err, CertExpiry: r.CertExpiry, At: time.Now().Unix()})
 		}()
 	}

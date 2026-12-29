@@ -12,7 +12,7 @@
 ```json
 [{
   "id": "5877a0ab", "name": "hk-1", "group": "default", "country": "HK",
-  "os": "Debian GNU/Linux 12 (bookworm)", "arch": "amd64", "virt": "kvm",
+  "os": "Debian GNU/Linux 12 (bookworm)", "arch": "amd64", "kernel": "6.1.0", "virt": "kvm",
   "cpu_model": "AMD EPYC 7B13", "cpu_cores": 2,
   "has_ipv4": true, "has_ipv6": false, "version": "0.1.0",
   "online": true, "last_seen": 1798372876,
@@ -30,7 +30,8 @@
   "period_up": 23456789, "period_down": 100000000,
   "traffic_quota": 1099511627776, "traffic_mode": "sum", "traffic_reset": 1798732800,
   "expire": "2027-06-01", "days_left": 156, "price": 5, "currency": "USD", "cycle": "月", "remain_value": 25.63, "labels": "2C2G",
-  "tags": [{"text": "长期"}, {"text": "500 Mbps", "color": "red"}], "public_remark": "备注"
+  "tags": [{"text": "长期"}, {"text": "500 Mbps", "color": "red"}], "public_remark": "备注",
+  "no_nets": true
 }]
 ```
 
@@ -46,6 +47,10 @@
 | `cycle` | 计费周期：`月` `季` `半年` `年` `两年` `三年` `五年` `一次性`（旧数据的「永久」按一次性处理） |
 | `remain_value` | 剩余价值 = 价格 × 剩余天数 ÷ 周期天数（一个月按 365.25/12 天），币种同 `currency`；已过期为 0；免费、一次性、未设到期日或未知周期时不返回 |
 | `country` | ISO 国家/地区代码：后台手动填写优先，否则按 Agent 公网 IP 自动识别；国旗图片 `GET /flags/{cc}.svg` |
+| `kernel` | 内核版本（Agent 上报，可能省略） |
+| `no_nets` | `true` 表示该节点关闭了三网延迟探测（`nets` 为空、首页显示 —），未关闭时省略 |
+| `hidden` | 仅登录后的 `/api/state` 会带（隐藏节点只对管理员可见）；`/api/v1/*` 永不返回隐藏节点，也就没有这个字段 |
+| `report.nets[].seq` | 该目标累计探测次数（单调递增，可用来判断数据是否在更新） |
 | `tags` / `public_remark` | 后台设置的公开标签（`color` 为 red/orange/yellow/green/teal/blue/indigo/purple/pink/gray，可省略）与公开备注。私有备注、IP、令牌永远不会出现在公开接口里 |
 
 ## `GET /api/v1/nodes/{id}`
@@ -76,14 +81,30 @@
 
 ```json
 [{"id": "722dcf2b", "name": "博客", "type": "http", "status": "up", "cert_days": 31,
-  "runners": [{"runner": "服务端", "ok": true, "ms": 57.6, "code": 200, "at": 1798373206}]}]
+  "runners": [{"runner": "服务端", "ok": true, "ms": 57.6, "code": 200, "at": 1798373206},
+              {"runner": "hk-1", "ok": false, "ms": 0, "err": "timeout", "at": 1798373200, "stale": true}]}]
 ```
 
-`status`：`up` / `down` / `unknown`。只返回设置为「首页公开显示」的监控。
+`status`：`up` / `down` / `unknown`。只返回设置为「首页公开显示」的监控（目标地址 `target` 只在登录后的 `/api/state` 里返回，公开接口不带）。
+
+| 字段 | 说明 |
+|---|---|
+| `cert_days` | HTTPS/TLS 目标证书剩余天数（无证书信息时省略） |
+| `runners[].runner` | 执行检测的一方：`服务端` 或节点名 |
+| `runners[].code` / `err` | HTTP 状态码（HTTP 检测）/ 失败原因（失败时） |
+| `runners[].at` | 最近一次检测时间（Unix 秒） |
+| `runners[].stale` | `true` 表示该执行方已超过 3 个检测间隔没上报，结果过期、状态按未知处理（不计入 up/down） |
 
 ## 其他（前端使用，非稳定接口）
 
-- `GET /api/state` — 首页数据（节点 + 服务 + 延迟任务），登录后包含隐藏节点；待接入节点只在后台接口里
+- `GET /api/state` — 首页数据，结构为 `{"title", "version", "admin", "now", "groups", "nodes", "services", "pings"}`：
+  `title` 是后台设置的站点标题，`version` 是服务端版本，`admin` 表示当前请求是否已登录管理员，
+  `now` 是服务端当前时间（Unix 秒）；`groups` 为 `[{"id", "name"}]`（按后台手动排序）；
+  `nodes` / `services` 结构同上面的 `/api/v1/nodes`、`/api/v1/services`（登录后额外包含隐藏节点，
+  节点带 `hidden` 标记、服务带 `target`）；`pings` 为设置为首页公开的延迟任务
+  `[{"id", "name", "target", "results": [{"node_id", "node", "ms", "loss", "ok", "at"}]}]`
+  （`target` 为目标节点名或空，目标主机名只对管理员返回；`results` 无数据时只有 `node_id`/`node`）。
+  待接入节点只在后台接口里
 - `GET /api/history?node=ID&range=24h`、`/api/svc_history?id=ID`、`/api/ping_history?task=ID`
 - 后台接口 `/api/admin/*` 需登录 Cookie + 请求头 `X-LP: 1`
 

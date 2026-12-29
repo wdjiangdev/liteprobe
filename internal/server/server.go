@@ -160,9 +160,7 @@ func (s *Server) setLoc() {
 	tz := s.store.D.Settings.Timezone
 	iv := s.store.D.Settings.ReportInterval
 	s.store.mu.RUnlock()
-	if iv < 1 {
-		iv = 2
-	}
+	iv = clampRange(iv, 1, maxReportIntervalSec, 2)
 	s.repIv.Store(int64(iv))
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
@@ -368,7 +366,7 @@ func (s *Server) evalAlerts(now time.Time) {
 	if !as.Enabled {
 		return
 	}
-	evs := s.alert.Cycle(checks, time.Duration(as.CooldownMin)*time.Minute, now, offline)
+	evs := s.alert.Cycle(checks, time.Duration(clampRange(as.CooldownMin, 0, maxAlertMinutes, 0))*time.Minute, now, offline)
 	if len(evs) > 0 {
 		s.mu.Lock()
 		s.alertDirty = true
@@ -443,10 +441,7 @@ func (s *Server) serviceChecks(as AlertSettings, now time.Time) []Check {
 // svcStale reports whether a runner's last result is too old to mean anything:
 // no result for 3 intervals plus a minute (the runner stopped or went offline).
 func svcStale(sv *Service, r *taskRes, now time.Time) bool {
-	iv := sv.Interval
-	if iv < 10 {
-		iv = 60
-	}
+	iv := clampRange(sv.Interval, 10, maxSvcIntervalSec, 60)
 	at := r.RecvAt
 	if at == 0 {
 		at = r.At

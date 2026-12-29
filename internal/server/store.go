@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -240,6 +241,12 @@ type Store struct {
 	// recovered is set when LoadStore fell back to path+".bak"; the first
 	// Save then preserves .bak instead of rotating the corrupt file over it.
 	recovered bool
+	// savedHash is the hash of the bytes last written by Save (guarded by
+	// saveMu). A Save whose marshaled content is identical is skipped, so
+	// the 60s periodic save only touches disk when something actually
+	// changed (traffic/LastSeen updates change the bytes and still save).
+	savedHash [32]byte
+	hasSaved  bool
 }
 
 // NewID returns a random 64-bit hex id. Use Store.newNodeID / uniqueID where
@@ -337,11 +344,32 @@ func (s *Store) Save() error {
 	if err != nil {
 		return err
 	}
-	if s.recovered {
-		s.recovered = false
-		return fsutil.WriteAtomicPreserveBak(s.path, b, 0600)
+	h := sha256.Sum256(b)
+	if s.hasSaved && !s.recovered && h == s.savedHash {
+		return nil // unchanged since the last write: skip the disk write
 	}
-	return fsutil.WriteAtomic(s.path, b, 0600)
+	var werr error
+	if s.recovered {
+		werr = fsutil.WriteAtomicPreserveBak(s.path, b, 0600)
+		if werr == nil {
+			s.recovered = false
+		}
+	} else {
+		werr = fsutil.WriteAtomic(s.path, b, 0600)
+	}
+	if werr == nil {
+		s.savedHash, s.hasSaved = h, true
+	}
+	return werr
+}
+
+// invalidateSaved forgets the last-written hash, forcing the next Save to
+// write even if the content matches what this process wrote before. Used
+// after a backup restore replaced the file on disk behind Save's back.
+func (s *Store) invalidateSaved() {
+	s.saveMu.Lock()
+	s.hasSaved = false
+	s.saveMu.Unlock()
 }
 
 // saveLogged saves and logs failures instead of swallowing them: a full

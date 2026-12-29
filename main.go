@@ -57,7 +57,7 @@ func main() {
 		data := fs.String("data", env("LP_DATA", "./data"), "data directory")
 		dist := fs.String("dist", env("LP_DIST", ""), "directory with agent binaries (liteprobe-linux-amd64/arm64); default <data>/../dist")
 		pass := fs.String("password", os.Getenv("LP_ADMIN_PASSWORD"), "set admin password (first run / reset)")
-		trusted := fs.String("trusted-proxies", env("LP_TRUSTED_PROXIES", server.DefaultTrustedProxies), "reverse proxies (IPs/CIDRs, comma separated) whose CF-Connecting-IP / X-Real-IP / X-Forwarded-For headers are trusted")
+		trusted := fs.String("trusted-proxies", env("LP_TRUSTED_PROXIES", server.DefaultTrustedProxies), "reverse proxies (IPs/CIDRs, comma separated) whose CF-Connecting-IP / X-Real-IP / X-Forwarded-For / X-Forwarded-Proto headers are trusted")
 		fs.Parse(os.Args[2:])
 		if *dist == "" {
 			*dist = filepath.Join(filepath.Dir(filepath.Clean(*data)), "dist")

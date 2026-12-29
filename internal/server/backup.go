@@ -379,6 +379,7 @@ func (s *Server) restoreLive(b *Backup) (string, error) {
 	for _, c := range conns {
 		c.ws.Close()
 	}
+	s.store.invalidateSaved() // the file on disk is the restored one, not our last write
 	if err := s.store.Save(); err != nil {
 		log.Printf("save after restore: %v", err)
 	}

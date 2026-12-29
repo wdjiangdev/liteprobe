@@ -69,6 +69,26 @@ func RenderTemplate(tpl string, e Event, site string, loc *time.Location) string
 var KINDNames = map[string]string{"offline": "上下线", "cpu": "CPU", "mem": "内存", "disk": "硬盘", "loss": "丢包", "latency": "延迟",
 	"traffic": "流量", "renew": "到期", "service": "服务", "ssl": "证书", "test": "测试"}
 
+// truncateRunes caps s at max runes (UTF-8 safe), marking the cut with ….
+// Notification channels reject or silently drop over-long messages
+// (Telegram 4096 chars, WeCom ~2048 bytes), and a template gone wrong must
+// not produce a megabyte payload.
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max < 1 {
+		return ""
+	}
+	return string(r[:max-1]) + "…"
+}
+
+const (
+	maxNotifyTitle = 500
+	maxNotifyBody  = 4000
+)
+
 // notifyRetry delivers with retries: alert state already advanced when the
 // event was produced, so a transient channel failure must not lose it.
 func (s *Server) notifyRetry(as AlertSettings, e Event) {
@@ -89,11 +109,11 @@ func (s *Server) notify(as AlertSettings, e Event) error {
 	s.store.mu.RLock()
 	site := s.store.D.Settings.SiteTitle
 	s.store.mu.RUnlock()
-	title := RenderTemplate(as.TitleTpl, e, site, s.tz())
+	title := truncateRunes(RenderTemplate(as.TitleTpl, e, site, s.tz()), maxNotifyTitle)
 	if e.Lang == "" {
 		e.Lang = NormLang(as.Lang)
 	}
-	body := RenderTemplate(bodyTplFor(e.Lang, as.BodyTpl), e, site, s.tz())
+	body := truncateRunes(RenderTemplate(bodyTplFor(e.Lang, as.BodyTpl), e, site, s.tz()), maxNotifyBody)
 	var errs []string
 	sent := 0
 	for _, ch := range as.Channels {
@@ -151,7 +171,13 @@ func hmacB64(key, msg string) string {
 }
 
 func sendChannel(ch *Channel, e Event, title, body string) error {
-	text := title + "\n" + body
+	title = truncateRunes(title, maxNotifyTitle)
+	body = truncateRunes(body, maxNotifyBody)
+	textLimit := maxNotifyBody
+	if ch.Type == "wecom" {
+		textLimit = 2000 // WeCom robot content cap is ~2048 bytes
+	}
+	text := truncateRunes(title+"\n"+body, textLimit)
 	switch ch.Type {
 	case "telegram":
 		if ch.Token == "" || ch.Chat == "" {

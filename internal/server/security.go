@@ -113,8 +113,8 @@ func (s *Server) revokeSessions(match func(*Session) bool) int {
 	return n
 }
 
-func setSessionCookie(w http.ResponseWriter, r *http.Request, v string, maxAge int) {
-	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, v string, maxAge int) {
+	secure := s.requestHTTPS(r)
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: v, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: maxAge})
 }
 
@@ -157,7 +157,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	setSessionCookie(w, r, s.newSession(r), int(sessionTTL.Seconds()))
+	s.setSessionCookie(w, r, s.newSession(r), int(sessionTTL.Seconds()))
 	s.audit(r, "login", "", true)
 	writeJSON(w, ok())
 }
@@ -199,7 +199,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.revokeSessions(func(x *Session) bool { return x.ID == id })
 		s.audit(r, "logout", "", true)
 	}
-	setSessionCookie(w, r, "", -1)
+	s.setSessionCookie(w, r, "", -1)
 	writeJSON(w, ok())
 }
 
@@ -565,6 +565,7 @@ var adminActions = map[string]string{
 	"/api/admin/group/delete": "group_delete", "/api/admin/service": "service_save", "/api/admin/service/delete": "service_delete",
 	"/api/admin/pingtask": "ping_save", "/api/admin/pingtask/delete": "ping_delete", "/api/admin/alert/test": "alert_test",
 	"/api/admin/restore": "backup_restore", "/api/admin/backups": "backup_local",
+	"/api/admin/backup":          "backup_export",
 	"/api/admin/sessions/revoke": "session_revoke", "/api/admin/totp/enable": "totp_enable", "/api/admin/totp/disable": "totp_disable",
 	"/api/admin/share": "share_create", "/api/admin/share/delete": "share_delete", "/api/admin/data/cleanup": "data_cleanup",
 	"/api/admin/order": "order_save",
@@ -605,16 +606,26 @@ func auditDetail(path string, body []byte) string {
 	return strings.Join(parts, " ")
 }
 
-// auditWrite wraps an admin write handler: records action + outcome.
+// auditWrite wraps an admin handler: records action + outcome for writes,
+// plus backup export/download reads (they hand out the full data file,
+// tokens included, so they belong in the audit log too).
 func (s *Server) auditWrite(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		action, ok := adminActions[r.URL.Path]
-		if !ok || r.Method == "GET" {
+		detail := ""
+		if !ok && strings.HasPrefix(r.URL.Path, "/api/admin/backups/") {
+			action, ok = "backup_download", true
+			detail = "name=" + strings.TrimPrefix(r.URL.Path, "/api/admin/backups/")
+		}
+		if r.URL.Path == "/api/admin/backup" {
+			detail = "history=" + map[bool]string{true: "1", false: "0"}[r.URL.Query().Get("history") != "0"]
+		}
+		auditedRead := action == "backup_export" || action == "backup_download"
+		if !ok || (r.Method == "GET" && !auditedRead) {
 			h(w, r)
 			return
 		}
-		var detail string
-		if r.URL.Path != "/api/admin/restore" && r.Body != nil {
+		if r.Method != "GET" && r.URL.Path != "/api/admin/restore" && r.Body != nil {
 			b, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 			r.Body = io.NopCloser(bytes.NewReader(b))
 			detail = auditDetail(r.URL.Path, b)

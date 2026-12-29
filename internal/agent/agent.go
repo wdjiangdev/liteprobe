@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -79,6 +80,18 @@ func New(opt Options) *Agent {
 	return &Agent{opt: opt, col: NewCollector(opt.Proc, opt.Root), interval: 2, runners: map[string]*runner{}, traceSem: make(chan struct{}, 2)}
 }
 
+// jitterBackoff spreads a reconnect delay by ±25% (frac in [0,1)) so a fleet
+// that lost its server at the same moment does not reconnect in lockstep.
+func jitterBackoff(d time.Duration, frac float64) time.Duration {
+	if frac < 0 {
+		frac = 0
+	}
+	if frac >= 1 {
+		frac = 0.999999
+	}
+	return time.Duration(float64(d) * (0.75 + 0.5*frac))
+}
+
 // Run connects forever with exponential backoff.
 func (a *Agent) Run(ctx context.Context) error {
 	if a.opt.Server == "" || a.opt.Token == "" {
@@ -100,9 +113,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
 		}
-		log.Printf("disconnected: %v; retry in %s", err, backoff)
+		wait := jitterBackoff(backoff, rand.Float64())
+		log.Printf("disconnected: %v; retry in %s", err, wait)
 		select {
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		case <-ctx.Done():
 		}
 		if backoff < time.Minute {
@@ -401,7 +415,7 @@ func (a *Agent) reportLoop(ctx context.Context, conn *websocket.Conn) {
 	a.col.Collect() // prime counters
 	for {
 		a.mu.Lock()
-		iv := a.interval
+		iv := clampInt(a.interval, 1, maxReportInterval, 2)
 		a.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -439,8 +453,71 @@ func (a *Agent) failSession(conn *websocket.Conn, err error) {
 
 func round(v float64) float64 { return float64(int64(v*10)) / 10 }
 
+// Config bounds: a hostile or corrupted server config must not overflow
+// time.Duration multiplications or spawn unbounded probe goroutines.
+const (
+	maxReportInterval = 60    // seconds
+	maxNetInterval    = 600   // seconds, matches the server-side limit
+	maxPingInterval   = 3600  // seconds
+	maxSvcInterval    = 86400 // seconds
+	maxSvcTimeout     = 60    // seconds
+	maxTasksPerKind   = 256
+)
+
+func clampInt(v, lo, hi, def int) int {
+	if v < lo {
+		return def
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// sanitizeAgentConfig clamps every numeric field of a pushed config to a sane
+// range and caps the task counts. It reports whether anything was truncated.
+func sanitizeAgentConfig(c proto.AgentConfig) (proto.AgentConfig, bool) {
+	truncated := false
+	if c.ReportInterval > maxReportInterval {
+		c.ReportInterval = maxReportInterval
+	}
+	if len(c.Nets) > maxTasksPerKind {
+		c.Nets, truncated = c.Nets[:maxTasksPerKind], true
+	}
+	if len(c.PingTasks) > maxTasksPerKind {
+		c.PingTasks, truncated = c.PingTasks[:maxTasksPerKind], true
+	}
+	if len(c.Services) > maxTasksPerKind {
+		c.Services, truncated = c.Services[:maxTasksPerKind], true
+	}
+	for i := range c.Nets {
+		c.Nets[i].Interval = clampInt(c.Nets[i].Interval, 1, maxNetInterval, 3)
+		if c.Nets[i].Port <= 0 || c.Nets[i].Port > 65535 {
+			c.Nets[i].Port = 80
+		}
+	}
+	for i := range c.PingTasks {
+		c.PingTasks[i].Target.Interval = clampInt(c.PingTasks[i].Target.Interval, 1, maxPingInterval, 30)
+		if p := c.PingTasks[i].Target.Port; p <= 0 || p > 65535 {
+			c.PingTasks[i].Target.Port = 80
+		}
+	}
+	for i := range c.Services {
+		c.Services[i].Interval = clampInt(c.Services[i].Interval, 10, maxSvcInterval, 60)
+		if c.Services[i].Timeout <= 0 || c.Services[i].Timeout > maxSvcTimeout {
+			c.Services[i].Timeout = 10
+		}
+	}
+	return c, truncated
+}
+
 // apply reconciles probe runners with a new config (live, no restart).
 func (a *Agent) apply(c proto.AgentConfig) {
+	var truncated bool
+	c, truncated = sanitizeAgentConfig(c)
+	if truncated {
+		log.Printf("config truncated to %d tasks per kind", maxTasksPerKind)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if c.ReportInterval >= 1 {
@@ -496,10 +573,7 @@ func (a *Agent) stopAll() {
 }
 
 func (a *Agent) pingLoop(ctx context.Context, r *runner, t proto.Target, taskID *string) {
-	iv := time.Duration(t.Interval) * time.Second
-	if iv < time.Second {
-		iv = 3 * time.Second
-	}
+	iv := time.Duration(clampInt(t.Interval, 1, maxPingInterval, 3)) * time.Second
 	// Like ServerStatus: a TCP probe slower than 1s means the first SYN was
 	// lost and retransmitted, so it counts as packet loss, not as latency.
 	timeout := time.Second
@@ -529,14 +603,15 @@ func (a *Agent) pingLoop(ctx context.Context, r *runner, t proto.Target, taskID 
 }
 
 func (a *Agent) svcLoop(ctx context.Context, s proto.ServiceCheck) {
-	iv := time.Duration(s.Interval) * time.Second
-	if iv < 10*time.Second {
-		iv = time.Minute
+	iv := time.Duration(clampInt(s.Interval, 10, maxSvcInterval, 60)) * time.Second
+	timeout := s.Timeout
+	if timeout <= 0 || timeout > maxSvcTimeout {
+		timeout = 10
 	}
 	tk := time.NewTicker(iv)
 	defer tk.Stop()
 	for {
-		res := probe.Check(s.Type, s.Target, s.Keyword, time.Duration(s.Timeout)*time.Second, s.Insecure, s.NoFollow)
+		res := probe.Check(s.Type, s.Target, s.Keyword, time.Duration(timeout)*time.Second, s.Insecure, s.NoFollow)
 		a.addResult(proto.TaskResult{Kind: "svc", ID: s.ID, OK: res.OK, Ms: res.Ms, Code: res.Code, Err: res.Err, CertExpiry: res.CertExpiry, At: time.Now().Unix()})
 		select {
 		case <-ctx.Done():
@@ -544,6 +619,19 @@ func (a *Agent) svcLoop(ctx context.Context, s proto.ServiceCheck) {
 		case <-tk.C:
 		}
 	}
+}
+
+// mergeIPs keeps the last known address when a detection round fails (empty
+// result): a transient lookup failure must not clear a known IP on the server.
+func mergeIPs(old4, old6, new4, new6 string) (v4, v6 string, changed bool) {
+	v4, v6 = new4, new6
+	if v4 == "" {
+		v4 = old4
+	}
+	if v6 == "" {
+		v6 = old6
+	}
+	return v4, v6, v4 != old4 || v6 != old6
 }
 
 // ipLoop detects public IPv4/IPv6 (availability + flag lookup on the server).
@@ -559,7 +647,8 @@ func (a *Agent) ipLoop(ctx context.Context, ready chan struct{}) {
 			v6 = publicIP("tcp6", "https://ipv6.icanhazip.com")
 		}
 		a.mu.Lock()
-		changed := a.ipv4 != v4 || a.ipv6 != v6
+		var changed bool
+		v4, v6, changed = mergeIPs(a.ipv4, a.ipv6, v4, v6)
 		a.ipv4, a.ipv6 = v4, v6
 		a.mu.Unlock()
 		if first {

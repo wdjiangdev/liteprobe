@@ -1,10 +1,61 @@
 package server
 
 import (
+	"math"
 	"regexp"
 	"strings"
 	"time"
 )
+
+// Numeric config bounds. Stored/imported values outside these ranges are
+// clamped so time.Duration multiplications cannot overflow and a hostile
+// data file cannot make the server spawn unbounded work.
+const (
+	maxReportIntervalSec = 60
+	maxNetIntervalSec    = 600
+	maxPingIntervalSec   = 3600
+	maxSvcIntervalSec    = 86400
+	maxSvcTimeoutSec     = 60
+	maxAlertMinutes      = 10080 // 7 days
+	maxOfflineGraceSec   = 86400
+	maxStoredItems       = 10000 // nodes/services/ping tasks/groups per file
+)
+
+func clampRange(v, lo, hi, def int) int {
+	if v < lo {
+		return def
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// clampAlertSettings bounds alert thresholds/durations in place.
+func clampAlertSettings(a *AlertSettings) {
+	a.CooldownMin = clampRange(a.CooldownMin, 0, maxAlertMinutes, 0)
+	a.OfflineSec = clampRange(a.OfflineSec, 0, maxOfflineGraceSec, 0)
+	a.ResMinutes = clampRange(a.ResMinutes, 0, maxAlertMinutes, 0)
+	a.NetMinutes = clampRange(a.NetMinutes, 0, maxAlertMinutes, 0)
+	for _, r := range a.Rules {
+		if r == nil {
+			continue
+		}
+		r.Minutes = clampRange(r.Minutes, 0, maxAlertMinutes, 0)
+		if math.IsNaN(r.Threshold) || math.IsInf(r.Threshold, 0) || r.Threshold < 0 {
+			r.Threshold = 0
+		}
+		if r.Threshold > 1e6 {
+			r.Threshold = 1e6
+		}
+		if len(r.Channels) > 256 {
+			r.Channels = r.Channels[:256]
+		}
+	}
+	if len(a.Channels) > 256 {
+		a.Channels = a.Channels[:256]
+	}
+}
 
 // Structural validation of data.json, run on startup load and on backup
 // import, so a hand-edited or hostile file cannot crash the server: null
@@ -137,6 +188,16 @@ func (d *Data) Sanitize() []string {
 		if n.ResetDay < 0 || n.ResetDay > 31 {
 			n.ResetDay = 1
 		}
+		n.OfflineGrace = clampRange(n.OfflineGrace, 0, maxOfflineGraceSec, 0)
+		if math.IsNaN(n.QuotaGB) || math.IsInf(n.QuotaGB, 0) || n.QuotaGB < 0 {
+			n.QuotaGB = 0
+		}
+		if n.QuotaGB > 1e7 { // ~10 PB; keeps QuotaGB*(1<<30) conversion sane
+			n.QuotaGB = 1e7
+		}
+		if math.IsNaN(n.Price) || math.IsInf(n.Price, 0) {
+			n.Price = 0
+		}
 		n.NetsOverride = loadNets(n.NetsOverride)
 		if n.Pending {
 			if n.ClaimCode == "" {
@@ -161,6 +222,13 @@ func (d *Data) Sanitize() []string {
 			sv.ID = uniqueID(func(id string) bool { return sseen[id] })
 		}
 		sseen[sv.ID] = true
+		sv.Interval = clampRange(sv.Interval, 10, maxSvcIntervalSec, 60)
+		if sv.Timeout <= 0 || sv.Timeout > maxSvcTimeoutSec {
+			sv.Timeout = 10
+		}
+		if len(sv.Runners) > 1024 {
+			sv.Runners = sv.Runners[:1024]
+		}
 		svcs = append(svcs, sv)
 	}
 	d.Services = svcs
@@ -175,6 +243,13 @@ func (d *Data) Sanitize() []string {
 			p.ID = uniqueID(func(id string) bool { return pseen[id] })
 		}
 		pseen[p.ID] = true
+		p.Interval = clampRange(p.Interval, 5, maxPingIntervalSec, 30)
+		if p.Port <= 0 || p.Port > 65535 {
+			p.Port = 80
+		}
+		if len(p.Sources) > 1024 {
+			p.Sources = p.Sources[:1024]
+		}
 		pts = append(pts, p)
 	}
 	d.PingTasks = pts
@@ -225,6 +300,26 @@ func (d *Data) Sanitize() []string {
 		a.Channels = chs
 	}
 	d.Settings.Nets = loadNets(d.Settings.Nets)
+	if d.Settings.ReportInterval > maxReportIntervalSec {
+		d.Settings.ReportInterval = maxReportIntervalSec
+	}
+	if d.Settings.AutoBackupKeep > 365 {
+		d.Settings.AutoBackupKeep = 365
+	}
+	clampAlertSettings(&d.Settings.Alert)
+	// hard caps on collection sizes (hostile-file guard; far above real fleets)
+	if len(d.Groups) > maxStoredItems {
+		d.Groups, fixes = d.Groups[:maxStoredItems], append(fixes, "groups truncated to cap")
+	}
+	if len(d.Nodes) > maxStoredItems {
+		d.Nodes, fixes = d.Nodes[:maxStoredItems], append(fixes, "nodes truncated to cap")
+	}
+	if len(d.Services) > maxStoredItems {
+		d.Services, fixes = d.Services[:maxStoredItems], append(fixes, "services truncated to cap")
+	}
+	if len(d.PingTasks) > maxStoredItems {
+		d.PingTasks, fixes = d.PingTasks[:maxStoredItems], append(fixes, "ping tasks truncated to cap")
+	}
 	return fixes
 }
 
@@ -237,8 +332,15 @@ func loadNets(in []NetTarget) []NetTarget {
 	out := []NetTarget{}
 	for _, t := range in {
 		if strings.TrimSpace(t.Key) != "" && strings.TrimSpace(t.Host) != "" {
+			t.Interval = clampRange(t.Interval, 1, maxNetIntervalSec, 3)
+			if t.Port <= 0 || t.Port > 65535 {
+				t.Port = 80
+			}
 			out = append(out, t)
 		}
+	}
+	if len(out) > 256 {
+		out = out[:256]
 	}
 	return out
 }

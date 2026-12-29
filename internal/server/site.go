@@ -66,7 +66,7 @@ func (s *Server) pageGuard(w http.ResponseWriter, r *http.Request) bool {
 				}
 			}
 			s.store.mu.RUnlock()
-			secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+			secure := s.requestHTTPS(r)
 			http.SetCookie(w, &http.Cookie{Name: shareCookie, Value: tok, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
 			q := r.URL.Query()
 			q.Del("share")
@@ -89,7 +89,11 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 	decode(r, &req)
 	sh := &Share{Token: RandHex(16), Name: clip(strings.TrimSpace(req.Name), 50), Created: time.Now().Unix()}
 	if req.Hours > 0 {
-		sh.Expires = time.Now().Add(time.Duration(req.Hours * float64(time.Hour))).Unix()
+		hours := req.Hours
+		if hours > 24*365 { // cap share lifetime at a year; also stops Duration overflow
+			hours = 24 * 365
+		}
+		sh.Expires = time.Now().Add(time.Duration(hours * float64(time.Hour))).Unix()
 	}
 	s.store.mu.Lock()
 	now := time.Now().Unix()
@@ -100,7 +104,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.store.D.Settings.Shares = append(keep, sh)
-	base := baseURL(r, s.store.D.Settings.BaseURL)
+	base := s.baseURL(r, s.store.D.Settings.BaseURL)
 	s.store.mu.Unlock()
 	s.saveLogged()
 	writeJSON(w, map[string]any{"ok": true, "token": sh.Token, "url": base + "/?share=" + url.QueryEscape(sh.Token)})

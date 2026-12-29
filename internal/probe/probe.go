@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/icmp"
@@ -26,6 +27,51 @@ type dnsEntry struct {
 }
 
 var dnsCache sync.Map
+
+// dnsCacheMax bounds the cache: probe targets are operator-configured, but a
+// long-lived process must not accumulate entries without limit.
+var dnsCacheMax = 1024
+
+var dnsCacheN atomic.Int64
+
+// dnsCachePut stores an entry, evicting expired entries (then everything)
+// when the cache is at capacity. Existing hosts just refresh in place.
+func dnsCachePut(host string, e dnsEntry) {
+	if _, ok := dnsCache.Load(host); ok {
+		dnsCache.Store(host, e)
+		return
+	}
+	if dnsCacheN.Load() >= int64(dnsCacheMax) {
+		now := time.Now()
+		dnsCache.Range(func(k, v any) bool {
+			if now.After(v.(dnsEntry).exp.Add(dnsStaleGrace)) {
+				if _, loaded := dnsCache.LoadAndDelete(k); loaded {
+					dnsCacheN.Add(-1)
+				}
+			}
+			return true
+		})
+	}
+	if dnsCacheN.Load() >= int64(dnsCacheMax) {
+		dnsCache.Range(func(k, _ any) bool {
+			if _, loaded := dnsCache.LoadAndDelete(k); loaded {
+				dnsCacheN.Add(-1)
+			}
+			return true
+		})
+	}
+	if _, loaded := dnsCache.LoadOrStore(host, e); !loaded {
+		dnsCacheN.Add(1)
+	} else {
+		dnsCache.Store(host, e)
+	}
+}
+
+func dnsCacheDrop(host string) {
+	if _, loaded := dnsCache.LoadAndDelete(host); loaded && dnsCacheN.Load() > 0 {
+		dnsCacheN.Add(-1)
+	}
+}
 
 // dnsStaleGrace is how long past its expiry a cached answer may still be used
 // while lookups fail; after that the host is reported as unresolvable instead
@@ -49,7 +95,7 @@ func resolve(host string) (string, error) {
 			if time.Now().Before(v.(dnsEntry).exp.Add(dnsStaleGrace)) {
 				return v.(dnsEntry).ip, nil
 			}
-			dnsCache.Delete(host)
+			dnsCacheDrop(host)
 		}
 		if err == nil {
 			err = errors.New("no address")
@@ -63,7 +109,7 @@ func resolve(host string) (string, error) {
 			break
 		}
 	}
-	dnsCache.Store(host, dnsEntry{ip.String(), time.Now().Add(5 * time.Minute)})
+	dnsCachePut(host, dnsEntry{ip.String(), time.Now().Add(5 * time.Minute)})
 	return ip.String(), nil
 }
 

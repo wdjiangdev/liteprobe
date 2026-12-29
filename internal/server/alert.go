@@ -435,13 +435,19 @@ func NodeChecks(s AlertSettings, n RuleInput) []Check {
 			FireMsg: fmt.Sprintf("[%s] %s", name, fire), OkMsg: fmt.Sprintf("[%s] %s", name, ok), Channels: r.Channels, NoRecover: r.NoRecover})
 	}
 	if r := rule("offline"); r != nil {
-		grace := time.Duration(r.Threshold) * time.Second
+		graceSec := r.Threshold
+		if graceSec < 0 || graceSec > maxOfflineGraceSec {
+			graceSec = maxOfflineGraceSec
+		}
+		grace := time.Duration(graceSec) * time.Second
 		if n.OfflineGrace > 0 {
-			grace = time.Duration(n.OfflineGrace) * time.Second
+			grace = time.Duration(clampRange(n.OfflineGrace, 0, maxOfflineGraceSec, 0)) * time.Second
 		}
 		add("offline", "offline", r, n.EverSeen && !n.Online && n.OfflineFor >= grace, 0, L(lang, "节点离线", "Node offline"), L(lang, "节点恢复上线", "Node back online"))
 	}
-	mins := func(r *AlertRule) time.Duration { return time.Duration(r.Minutes) * time.Minute }
+	mins := func(r *AlertRule) time.Duration {
+		return time.Duration(clampRange(r.Minutes, 0, maxAlertMinutes, 0)) * time.Minute
+	}
 	if n.Online {
 		res := []struct {
 			k, label string

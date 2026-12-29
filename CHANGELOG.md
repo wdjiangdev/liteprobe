@@ -1,5 +1,24 @@
 # 更新日志
 
+## v0.2.24 - 2026-12-29
+
+English: Fourth (final) batch of the v0.2.16 code review, low-severity items: agent reconnect backoff gets ±25% jitter; numeric config values are clamped on both sides so Duration math cannot overflow; a failed public-IP detection keeps the last known address; CPU counter wrap yields 0 for that frame; the DNS cache is capped; the 60s periodic save is skipped when nothing changed; publicState builds views outside the locks from a snapshot; config pushes coalesce to the latest instead of being dropped on a full queue (other drops are logged); backup export/download are audited; geo lookups back off with a negative cache and no recursion; notifications are truncated to channel limits; X-Forwarded-Proto is only believed from trusted proxies; the public API docs cover the newer fields. Not done: frontend full re-render, dual DOM, uncompressed assets/API gzip — at 34 nodes performance is not the bottleneck and the refactor risk outweighs the gain.
+
+- **重连退避加抖动**（审查低危）：agent 重连等待在指数退避基础上 ±25% 随机，全队同时掉线不再同一秒齐刷刷重连
+- **配置数值上限防溢出**（审查低危）：agent 应用配置与 server 保存/加载/导入配置时，interval/超时/任务数/告警时长等数值统一钳制到合理范围（如上报间隔 ≤60s、三网间隔 ≤600s、每类任务 ≤256），`time.Duration` 乘法不再被天文数字溢出，任务数不再无界开 goroutine
+- **IP 探测失败保留已知 IP**（审查低危）：公网 IPv4/IPv6 探测一轮失败不再把已知地址清零上报、来回闪烁，保留上次已知值
+- **CPU 计数回绕记 0**（审查低危）：/proc/stat 计数回退/回绕（或 idle 增量大于 total）时该帧 CPU% 记 0 并以新计数为基线，不再算出负数或假 100%
+- **DNS 缓存容量上限**（审查低危）：dnsCache 上限 1024 条，超限先清过期条目、仍满则全清，stale 宽限语义不变
+- **无变化不落盘**（审查低危）：60 秒周期保存先比对内容哈希，与上次写入完全相同就跳过写盘；流量/LastSeen 等任何变化都会改变内容、照常保存，不丢数据。备份恢复后强制写一次
+- **publicState 缩短持锁**（审查低危）：锁内只做快照拷贝（节点/服务/任务/运行时结果），排序、标签解析、视图构建全部移到锁外，不再长时间堵上报与后台写入
+- **配置推送不静默丢**（审查低危）：agent 发送队列满时，配置推送合并为最新一份待发（旧的被新覆盖），不再丢新配置；其它消息丢弃时打日志
+- **审计覆盖备份导出/下载**（审查低危）：备份导出（backup_export，含是否带历史）与本地备份下载（backup_download，含文件名）写入审计日志；导入（backup_restore）此前已覆盖
+- **Geo 查询退避**（审查低危）：国家查询失败进负缓存，2 分钟起指数退避、上限 1 小时，2 分钟重试循环与重连不再反复打免费接口；IP 中途变化改有界循环（最多跟 3 次），不再递归
+- **通知截断**（审查低危）：发送前标题截到 500 字符、正文 4000 字符（UTF-8 安全、企业微信 2000），模板写坏或错误信息超长不再被渠道整条拒收
+- **X-Forwarded-Proto 只信可信代理**（审查低危）：仅当 TCP 对端在 --trusted-proxies 内才采信该头决定 https（Cookie Secure、分享链接、base_url 生成），与 CF-Connecting-IP/X-Real-IP/X-Forwarded-For 同口径；直连者伪造该头不再有效
+- **API 文档补新字段**（审查低危）：docs/API.md 补 kernel、no_nets、hidden（仅登录态）、report.nets[].seq、服务 cert_days/runners 的 code/err/stale，以及 /api/state 的 title/version/admin/now/groups/pings 结构
+- **前端性能三项未修**（审查低危）：前端全量 innerHTML 重绘、卡片/列表双份 DOM、静态资源未压缩/API 无 gzip 暂不改——34 台规模下性能不构成瓶颈，重构风险大于收益，规模明显变大后再评估
+
 ## v0.2.23 - 2026-12-29
 
 English: Third batch of the v0.2.16 code review, part 3 (install script + frontend): install.sh downloads are https-only including redirects (unless --allow-http), and parameters interpolated into systemd units are validated against injection characters; frontend API calls time out after 15s instead of stalling forever on a half-open connection, traceroute polling is capped with error handling, and the node page live view throttles ping-task chart reloads and fetches them in parallel. SHA256SUMS remains same-origin unsigned: signing needs a key setup; https-only transport plus checksum verification is the current mitigation.

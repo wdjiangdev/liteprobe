@@ -345,10 +345,74 @@ func (s *Server) publicState(admin bool) State { return s.publicStateAt(admin, t
 
 func (s *Server) publicStateAt(admin bool, now time.Time) State {
 	stale := s.staleAfter()
+	// Snapshot everything needed under the locks, then build the views
+	// lock-free: sorting, tag parsing, sparkline copies and time math must
+	// not stall agent reports (s.mu) or admin writes (store.mu).
+	type rtSnap struct {
+		live   bool
+		rep    *proto.Report
+		sparks map[string][]float64
+	}
 	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-	st := State{Title: s.store.D.Settings.SiteTitle, Version: s.opt.Version, Admin: admin, Now: now.Unix()}
-	groups := append([]*Group(nil), s.store.D.Groups...)
+	title := s.store.D.Settings.SiteTitle
+	groups := make([]Group, 0, len(s.store.D.Groups))
+	for _, g := range s.store.D.Groups {
+		groups = append(groups, *g)
+	}
+	nodes := make([]Node, 0, len(s.store.D.Nodes))
+	netsOf := make(map[string][]NetTarget, len(s.store.D.Nodes))
+	for _, n := range s.store.D.Nodes {
+		nodes = append(nodes, *n)
+		netsOf[n.ID] = append([]NetTarget(nil), s.store.netsFor(n)...)
+	}
+	services := make([]Service, 0, len(s.store.D.Services))
+	for _, sv := range s.store.D.Services {
+		services = append(services, *sv)
+	}
+	pings := make([]PingTask, 0, len(s.store.D.PingTasks))
+	for _, pt := range s.store.D.PingTasks {
+		pings = append(pings, *pt)
+	}
+	s.store.mu.RUnlock()
+
+	s.mu.Lock()
+	rts := make(map[string]*rtSnap, len(nodes))
+	for i := range nodes {
+		rt := s.rt[nodes[i].ID]
+		if !liveRT(rt, now, stale) {
+			continue
+		}
+		snap := &rtSnap{live: true, rep: rt.rep, sparks: map[string][]float64{}}
+		for k, rr := range rt.recent {
+			if rr != nil {
+				snap.sparks[k] = rr.list()
+			}
+		}
+		rts[nodes[i].ID] = snap
+	}
+	svcRes := make(map[string]map[string]taskRes, len(s.svcRes))
+	for id, m := range s.svcRes {
+		cp := make(map[string]taskRes, len(m))
+		for runner, r := range m {
+			if r != nil {
+				cp[runner] = *r
+			}
+		}
+		svcRes[id] = cp
+	}
+	pingRes := make(map[string]map[string]taskRes, len(s.pingRes))
+	for id, m := range s.pingRes {
+		cp := make(map[string]taskRes, len(m))
+		for src, r := range m {
+			if r != nil {
+				cp[src] = *r
+			}
+		}
+		pingRes[id] = cp
+	}
+	s.mu.Unlock()
+
+	st := State{Title: title, Version: s.opt.Version, Admin: admin, Now: now.Unix()}
 	sort.SliceStable(groups, func(i, j int) bool { return groups[i].Sort < groups[j].Sort })
 	for _, g := range groups {
 		st.Groups = append(st.Groups, GroupView{g.ID, g.Name})
@@ -358,7 +422,6 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 	for i, g := range groups {
 		grank[g.ID] = i
 	}
-	nodes := append([]*Node(nil), s.store.D.Nodes...)
 	sort.SliceStable(nodes, func(i, j int) bool {
 		gi, gj := grank[nodes[i].GroupID], grank[nodes[j].GroupID]
 		if gi != gj {
@@ -367,9 +430,8 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 		return nodes[i].Sort < nodes[j].Sort
 	})
 	names := map[string]string{}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, n := range nodes {
+	for i := range nodes {
+		n := &nodes[i]
 		names[n.ID] = n.Name
 		if n.Pending || (n.Hidden && !admin) { // pending nodes live in the admin list only
 			continue
@@ -388,9 +450,9 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 				v.RemainValue = &rv
 			}
 		}
-		rt := s.rt[n.ID]
-		live := liveRT(rt, now, stale)
-		for _, t := range s.store.netsFor(n) {
+		rt := rts[n.ID]
+		live := rt != nil && rt.live
+		for _, t := range netsOf[n.ID] {
 			nv := NetView{Key: t.Key, Name: t.Name, Ms: -1, Avg: -1}
 			if live {
 				for _, ns := range rt.rep.Nets {
@@ -398,9 +460,7 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 						nv.Ms, nv.Avg, nv.Loss = ns.Ms, ns.Avg, ns.Loss
 					}
 				}
-				if rr := rt.recent[t.Key]; rr != nil {
-					nv.Spark = rr.list()
-				}
+				nv.Spark = rt.sparks[t.Key]
 			}
 			v.Nets = append(v.Nets, nv)
 		}
@@ -410,7 +470,8 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 		}
 		st.Nodes = append(st.Nodes, v)
 	}
-	for _, sv := range s.store.D.Services {
+	for i := range services {
+		sv := &services[i]
 		if !sv.Public && !admin {
 			continue
 		}
@@ -420,7 +481,7 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 		}
 		up, down := 0, 0
 		var cert int64
-		for runner, r := range s.svcRes[sv.ID] {
+		for runner, r := range svcRes[sv.ID] {
 			if !contains(sv.Runners, runner) {
 				continue
 			}
@@ -428,7 +489,8 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 			if runner != "server" {
 				rn = names[runner]
 			}
-			stale := svcStale(sv, r, now)
+			r := r
+			stale := svcStale(sv, &r, now)
 			vw.Runners = append(vw.Runners, SvcRunnerView{Runner: rn, OK: r.OK, Ms: r.Ms, Code: r.Code, Err: r.Err, At: r.At, Stale: stale})
 			if stale {
 				// counts neither as up nor down: the runner stopped reporting
@@ -452,7 +514,8 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 		}
 		st.Services = append(st.Services, vw)
 	}
-	for _, pt := range s.store.D.PingTasks {
+	for i := range pings {
+		pt := &pings[i]
 		if !pt.Public && !admin {
 			continue
 		}
@@ -464,7 +527,7 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 		}
 		for _, src := range pt.Sources {
 			res := map[string]any{"node_id": src, "node": names[src]}
-			if r := s.pingRes[pt.ID][src]; r != nil {
+			if r, ok := pingRes[pt.ID][src]; ok {
 				res["ms"], res["loss"], res["ok"], res["at"] = r.Ms, r.Loss, r.OK, r.At
 			}
 			pv.Results = append(pv.Results, res)
@@ -596,12 +659,12 @@ func (s *Server) handlePingHistory(w http.ResponseWriter, r *http.Request) {
 
 // ---------- admin data ----------
 
-func baseURL(r *http.Request, configured string) string {
+func (s *Server) baseURL(r *http.Request, configured string) string {
 	if configured != "" {
 		return strings.TrimRight(configured, "/")
 	}
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if s.requestHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -611,7 +674,7 @@ func (s *Server) handleAdminData(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.RLock()
 	d := s.store.D
 	b, _ := json.Marshal(d)
-	base := baseURL(r, d.Settings.BaseURL)
+	base := s.baseURL(r, d.Settings.BaseURL)
 	s.store.mu.RUnlock()
 	var out map[string]any
 	json.Unmarshal(b, &out)
@@ -717,6 +780,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(v, &a) == nil {
 				a.Channels = cleanChannels(a.Channels)
 				MigrateAlert(&a)
+				clampAlertSettings(&a)
+				syncLegacy(&a)
 				st.Alert = a
 			}
 		case "reg_token":
@@ -925,6 +990,9 @@ func (s *Server) handleServiceSave(w http.ResponseWriter, r *http.Request) {
 	if req.Interval < 10 {
 		req.Interval = 60
 	}
+	if req.Interval > maxSvcIntervalSec {
+		req.Interval = maxSvcIntervalSec
+	}
 	if req.Timeout <= 0 || req.Timeout > 60 {
 		req.Timeout = 10
 	}
@@ -998,6 +1066,9 @@ func (s *Server) handlePingSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Interval < 5 {
 		req.Interval = 30
+	}
+	if req.Interval > maxPingIntervalSec {
+		req.Interval = maxPingIntervalSec
 	}
 	s.store.mu.Lock()
 	found := false
