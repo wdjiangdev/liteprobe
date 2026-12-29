@@ -201,7 +201,8 @@ type Service struct {
 	Timeout  int      `json:"timeout"`
 	Keyword  string   `json:"keyword"`
 	Insecure bool     `json:"insecure"`
-	Runners  []string `json:"runners"` // "server" and/or node ids
+	NoFollow bool     `json:"no_follow,omitempty"` // do not follow redirects (3xx counts as up)
+	Runners  []string `json:"runners"`             // "server" and/or node ids
 	Public   bool     `json:"public"`
 }
 

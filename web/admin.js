@@ -375,7 +375,7 @@ const DEFAULT_NETS = [
 const runnerOpts = () => [['server', $t('服务端')], ...D.nodes.map(n => [n.id, n.name])];
 const SVC_FIELDS = () => [['name', $t('名称')], ['type', $t('类型'), 'select', [['http', 'HTTP(S)'], ['tcp', 'TCP']]],
   ['target', $t('目标（https://example.com 或 host:port，TCP 加 tls:// 前缀检查证书）')], ['interval', $t('间隔(秒)'), 'number'], ['timeout', $t('超时(秒)'), 'number'],
-  ['keyword', $t('页面关键字（可选）')], ['insecure', $t('忽略证书错误'), 'check'], ['public', $t('首页公开显示'), 'check'], ['runners', $t('检测点'), 'checks', runnerOpts()]];
+  ['keyword', $t('页面关键字（可选）')], ['insecure', $t('忽略证书错误'), 'check'], ['no_follow', $t('不跟随跳转（3xx 视为正常）'), 'check'], ['public', $t('首页公开显示'), 'check'], ['runners', $t('检测点'), 'checks', runnerOpts()]];
 const runnersText = s => s.runners.map(r => esc(r === 'server' ? $t('服务端') : nodeName(r))).join(SEP) || '-';
 function services() {
   const svcActs = s => `<button class="btn sm" data-edit="${s.id}">${$t('编辑')}</button><button class="btn sm danger" data-del="${s.id}">${$t('删除')}</button>`;

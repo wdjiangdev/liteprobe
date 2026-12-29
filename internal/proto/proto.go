@@ -80,6 +80,8 @@ type ServiceCheck struct {
 	Timeout  int    `json:"timeout"`
 	Keyword  string `json:"keyword,omitempty"`
 	Insecure bool   `json:"insecure,omitempty"`
+	// NoFollow keeps the old behaviour: a 3xx answer is healthy and is not followed.
+	NoFollow bool `json:"no_follow,omitempty"`
 }
 
 // PingTask is a node-to-node / arbitrary latency task assigned to an agent.

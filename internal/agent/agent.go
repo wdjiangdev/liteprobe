@@ -388,7 +388,7 @@ func (a *Agent) apply(c proto.AgentConfig) {
 	for _, s := range c.Services {
 		s := s
 		k := "svc:" + s.ID
-		specs[k] = fmt.Sprintf("%s|%s|%d|%d|%s|%v", s.Type, s.Target, s.Interval, s.Timeout, s.Keyword, s.Insecure)
+		specs[k] = fmt.Sprintf("%s|%s|%d|%d|%s|%v|%v", s.Type, s.Target, s.Interval, s.Timeout, s.Keyword, s.Insecure, s.NoFollow)
 		want[k] = func(ctx context.Context, r *runner) { a.svcLoop(ctx, s) }
 	}
 	for k, r := range a.runners {
@@ -459,7 +459,7 @@ func (a *Agent) svcLoop(ctx context.Context, s proto.ServiceCheck) {
 	tk := time.NewTicker(iv)
 	defer tk.Stop()
 	for {
-		res := probe.Check(s.Type, s.Target, s.Keyword, time.Duration(s.Timeout)*time.Second, s.Insecure)
+		res := probe.Check(s.Type, s.Target, s.Keyword, time.Duration(s.Timeout)*time.Second, s.Insecure, s.NoFollow)
 		a.addResult(proto.TaskResult{Kind: "svc", ID: s.ID, OK: res.OK, Ms: res.Ms, Code: res.Code, Err: res.Err, CertExpiry: res.CertExpiry, At: time.Now().Unix()})
 		select {
 		case <-ctx.Done():

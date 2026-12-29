@@ -40,20 +40,20 @@ func TestTCPPingAndCheck(t *testing.T) {
 	if _, err := TCPPing("127.0.0.1", port, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if r := Check("tcp", fmt.Sprintf("127.0.0.1:%d", port), "", time.Second, false); !r.OK {
+	if r := Check("tcp", fmt.Sprintf("127.0.0.1:%d", port), "", time.Second, false, false); !r.OK {
 		t.Fatalf("tcp check: %+v", r)
 	}
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("hello liteprobe")) }))
 	defer hs.Close()
-	if r := Check("http", hs.URL, "liteprobe", time.Second, false); !r.OK || r.Code != 200 {
+	if r := Check("http", hs.URL, "liteprobe", time.Second, false, false); !r.OK || r.Code != 200 {
 		t.Fatalf("http check: %+v", r)
 	}
-	if r := Check("http", hs.URL, "missing", time.Second, false); r.OK {
+	if r := Check("http", hs.URL, "missing", time.Second, false, false); r.OK {
 		t.Fatal("keyword check should fail")
 	}
 	hs2 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer hs2.Close()
-	if r := Check("http", hs2.URL, "", time.Second, true); !r.OK || r.CertExpiry == 0 {
+	if r := Check("http", hs2.URL, "", time.Second, true, false); !r.OK || r.CertExpiry == 0 {
 		t.Fatalf("tls cert expiry not read: %+v", r)
 	}
 }

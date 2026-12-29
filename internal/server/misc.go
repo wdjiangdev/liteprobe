@@ -212,7 +212,7 @@ func (s *Server) runServerChecks(now time.Time) {
 		go func() {
 			svcSem <- struct{}{}
 			defer func() { <-svcSem }()
-			r := probe.Check(sv.Type, sv.Target, sv.Keyword, time.Duration(sv.Timeout)*time.Second, sv.Insecure)
+			r := probe.Check(sv.Type, sv.Target, sv.Keyword, time.Duration(sv.Timeout)*time.Second, sv.Insecure, sv.NoFollow)
 			s.recordSvc(sv.ID, "server", proto.TaskResult{Kind: "svc", ID: sv.ID, OK: r.OK, Ms: r.Ms, Code: r.Code, Err: r.Err, CertExpiry: r.CertExpiry, At: time.Now().Unix()})
 		}()
 	}

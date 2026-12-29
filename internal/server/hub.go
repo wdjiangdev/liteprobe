@@ -622,7 +622,7 @@ func (s *Server) agentConfig(id string) proto.AgentConfig {
 	for _, sv := range s.store.D.Services {
 		if contains(sv.Runners, id) {
 			cfg.Services = append(cfg.Services, proto.ServiceCheck{ID: sv.ID, Type: sv.Type, Target: sv.Target,
-				Interval: sv.Interval, Timeout: sv.Timeout, Keyword: sv.Keyword, Insecure: sv.Insecure})
+				Interval: sv.Interval, Timeout: sv.Timeout, Keyword: sv.Keyword, Insecure: sv.Insecure, NoFollow: sv.NoFollow})
 		}
 	}
 	for _, pt := range s.store.D.PingTasks {

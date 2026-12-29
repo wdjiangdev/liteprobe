@@ -222,9 +222,14 @@ type CheckResult struct {
 	CertExpiry int64
 }
 
+// MaxRedirects is how many redirects an HTTP check follows before failing.
+const MaxRedirects = 5
+
 // Check runs an HTTP(S) or TCP service check. For https targets and
 // tcp targets prefixed "tls://", the peer certificate expiry is returned.
-func Check(typ, target, keyword string, timeout time.Duration, insecure bool) CheckResult {
+// HTTP checks follow up to MaxRedirects redirects and judge the final answer;
+// with noFollow the first answer is judged and a 3xx counts as healthy.
+func Check(typ, target, keyword string, timeout time.Duration, insecure, noFollow bool) CheckResult {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
@@ -260,7 +265,15 @@ func Check(typ, target, keyword string, timeout time.Duration, insecure bool) Ch
 		}
 		req.Header.Set("User-Agent", "LiteProbe-Monitor/1.0")
 		tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure}, DisableKeepAlives: true, Proxy: nil}
-		cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		cl := &http.Client{Transport: tr, CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if noFollow {
+				return http.ErrUseLastResponse
+			}
+			if len(via) > MaxRedirects {
+				return fmt.Errorf("超过 %d 次跳转", MaxRedirects)
+			}
+			return nil
+		}}
 		start := time.Now()
 		resp, err := cl.Do(req)
 		if err != nil {
