@@ -87,7 +87,6 @@ func (s *Server) lookupCountry(nodeID, ip string) {
 	if _, busy := geoBusy.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
-	defer geoBusy.Delete(key)
 	cc := ""
 	for _, p := range geoProviders {
 		if c := strings.ToUpper(strings.TrimSpace(p(ip))); ccRe.MatchString(c) {
@@ -95,16 +94,23 @@ func (s *Server) lookupCountry(nodeID, ip string) {
 			break
 		}
 	}
-	if cc == "" {
-		return
-	}
 	// persisted by the periodic save (every minute); no extra goroutine writing
-	// the data file here
+	// the data file here. The node's address may have changed while the lookup
+	// ran: only write when it still matches, otherwise look the new one up.
 	s.store.mu.Lock()
+	again := ""
 	if n := s.store.node(nodeID); n != nil {
-		n.Info.Country = cc
+		if cur := geoAddr(n.Info, ""); cur != "" && cur != ip {
+			again = cur
+		} else if cc != "" {
+			n.Info.Country = cc
+		}
 	}
 	s.store.mu.Unlock()
+	geoBusy.Delete(key)
+	if again != "" {
+		s.lookupCountry(nodeID, again)
+	}
 }
 
 // retryGeo looks up online nodes that still have no detected country (e.g. the
