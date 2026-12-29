@@ -740,7 +740,7 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.Lock()
 	n := s.store.node(req.ID)
 	if n == nil {
-		n = &Node{ID: NewID(), Token: RandHex(16), ResetDay: 1, Mode: "sum", Sort: len(s.store.D.Nodes)}
+		n = &Node{ID: s.store.newNodeID(), Token: RandHex(16), ResetDay: 1, Mode: "sum", Sort: len(s.store.D.Nodes)}
 		s.store.D.Nodes = append(s.store.D.Nodes, n)
 	}
 	n.Name, n.Hidden, n.Sort, n.Country, n.Mute, n.NoUpdate = req.Name, req.Hidden, req.Sort, strings.ToUpper(req.Country), req.Mute, req.NoUpdate
@@ -817,7 +817,7 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.Lock()
 	g := s.store.group(req.ID)
 	if g == nil {
-		g = &Group{ID: NewID(), RegToken: RandHex(16), Sort: len(s.store.D.Groups)}
+		g = &Group{ID: uniqueID(func(id string) bool { return s.store.group(id) != nil }), RegToken: RandHex(16), Sort: len(s.store.D.Groups)}
 		s.store.D.Groups = append(s.store.D.Groups, g)
 	}
 	g.Name, g.Sort = req.Name, req.Sort
@@ -886,7 +886,14 @@ func (s *Server) handleServiceSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !found {
-		req.ID = NewID()
+		req.ID = uniqueID(func(id string) bool {
+			for _, x := range s.store.D.Services {
+				if x.ID == id {
+					return true
+				}
+			}
+			return false
+		})
 		s.store.D.Services = append(s.store.D.Services, &req)
 	}
 	s.store.mu.Unlock()
@@ -947,7 +954,14 @@ func (s *Server) handlePingSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !found {
-		req.ID = NewID()
+		req.ID = uniqueID(func(id string) bool {
+			for _, x := range s.store.D.PingTasks {
+				if x.ID == id {
+					return true
+				}
+			}
+			return false
+		})
 		s.store.D.PingTasks = append(s.store.D.PingTasks, &req)
 	}
 	s.store.mu.Unlock()

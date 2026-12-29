@@ -161,9 +161,12 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	remote := s.clientIP(r)
-	node, newToken := s.authAgent(hello, remote)
+	node, newToken, why := s.authAgent(hello, remote)
 	if node == nil {
-		b, _ := proto.Encode(proto.TypeError, "invalid token")
+		if why == "" {
+			why = "invalid token"
+		}
+		b, _ := proto.Encode(proto.TypeError, why)
 		ws.WriteMessage(websocket.TextMessage, b)
 		ws.Close()
 		return
@@ -309,32 +312,48 @@ func proto2info(h proto.Hello, old NodeInfo) NodeInfo {
 		Country: old.Country, Version: h.Version, LastSeen: old.LastSeen}
 }
 
+// errMachineTaken is sent to an agent that presents a registration token from a
+// machine that already belongs to a claimed node. A registration token is shared
+// by every install command, so it must never hand out an existing node's token.
+const errMachineTaken = "this machine is already registered as a node; reinstall with that node's own install command (node token), or delete the node in the admin panel first"
+
 // authAgent resolves a node token, or registers a machine from a registration
-// token (global or group). Order: same machine id → claim a pending imported
-// node by public IP → claim one by exact --name → create a new node.
-func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string) {
+// token (global or group). A registration token only creates new nodes or
+// claims pending (待接入) ones: same machine id on a pending node → claim a
+// pending node by public IP → claim one by exact --name → create a new node.
+// A machine id that belongs to an already claimed node is refused.
+func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string, string) {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
 	if h.Token == "" {
-		return nil, ""
+		return nil, "", ""
 	}
 	if n := s.store.nodeByToken(h.Token); n != nil {
-		return n, ""
+		return n, "", ""
 	}
 	g := s.store.groupByRegToken(h.Token)
 	if g == nil {
-		return nil, ""
+		return nil, "", ""
 	}
-	global := h.Token == s.store.D.Settings.RegToken
 	if h.MachineID != "" {
 		for _, n := range s.store.D.Nodes {
-			if (global || n.GroupID == g.ID) && n.Info.MachineID == h.MachineID {
-				return n, n.Token
+			if n.Info.MachineID != h.MachineID {
+				continue
 			}
+			if !n.Pending {
+				log.Printf("refused registration of %s from %s: machine id belongs to node %s (%s)", h.Hostname, remote, n.Name, n.ID)
+				return nil, "", errMachineTaken
+			}
+			if h.Token != s.store.D.Settings.RegToken && n.GroupID != g.ID {
+				continue // a group token only claims pending nodes of its own group
+			}
+			n.Pending = false
+			log.Printf("node %s (%s) claimed by agent %s via machine id", n.Name, n.ID, h.Hostname)
+			return n, n.Token, ""
 		}
 	}
 	if n := s.store.claimPending(h, remote); n != nil {
-		return n, n.Token
+		return n, n.Token, ""
 	}
 	name := strings.TrimSpace(h.Name)
 	if name == "" {
@@ -343,10 +362,10 @@ func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string) {
 	if name == "" || name == "(none)" || name == "localhost" {
 		name = "node-" + RandHex(2)
 	}
-	n := &Node{ID: NewID(), Name: clip(name, 100), Token: RandHex(16), GroupID: g.ID, ResetDay: 1, Mode: "sum", Currency: "CNY", Sort: len(s.store.D.Nodes)}
+	n := &Node{ID: s.store.newNodeID(), Name: clip(name, 100), Token: RandHex(16), GroupID: g.ID, ResetDay: 1, Mode: "sum", Currency: "CNY", Sort: len(s.store.D.Nodes)}
 	s.store.D.Nodes = append(s.store.D.Nodes, n)
 	log.Printf("auto-registered node %s (%s) in group %s", name, n.ID, g.Name)
-	return n, n.Token
+	return n, n.Token, ""
 }
 
 // claimPending binds a registering agent to a pending imported node whose known

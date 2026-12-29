@@ -84,10 +84,9 @@ func TestAgentRegisterReportAndLiveConfig(t *testing.T) {
 		t.Fatal("public state leaks IP")
 	}
 
-	// re-registering with the same machine id reuses the node
-	_, w2 := dialAgent(t, ts, proto.Hello{Token: reg, Hostname: "hk-1", MachineID: "m1", Version: "0.1.0"})
-	if w2.NodeID != w.NodeID {
-		t.Fatalf("duplicate node created")
+	// re-registering with the same machine id is refused (no token hand-out, no duplicate)
+	if env := dialAgentEnv(t, ts, proto.Hello{Token: reg, Hostname: "hk-1", MachineID: "m1", Version: "0.1.0"}); env.T != proto.TypeError || len(s.store.D.Nodes) != 1 {
+		t.Fatalf("re-register: %s, %d nodes", env.T, len(s.store.D.Nodes))
 	}
 	c.Close()
 

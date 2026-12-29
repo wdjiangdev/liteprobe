@@ -209,10 +209,10 @@ func TestPendingClaim(t *testing.T) {
 	if len(s.store.D.Nodes) != before+1 || w.Name != "Brand New" || !pending["Hong Kong VPS"].Pending {
 		t.Fatalf("unmatched agent: %+v", w)
 	}
-	// 5) a claimed node is not claimed twice; same machine re-registering keeps its node
-	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.2"})
-	if w.NodeID != tk.ID {
-		t.Fatalf("re-register: %+v", w)
+	// 5) a claimed node is not claimed twice; the registration token never hands
+	// out a claimed node's token, even to the same machine id (v0.2.10)
+	if env := dialAgentEnv(t, ts, proto.Hello{Token: glob, Hostname: "ubuntu", MachineID: "m-tokyo", IPv4: "203.0.113.10", Version: "0.2.2"}); env.T != proto.TypeError {
+		t.Fatalf("re-register with the registration token: %s %s", env.T, env.D)
 	}
 	_, w = dialAgent(t, ts, proto.Hello{Token: glob, Hostname: "impostor", MachineID: "m-x", IPv4: "203.0.113.10", Version: "0.2.2"})
 	if w.NodeID == tk.ID {

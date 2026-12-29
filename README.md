@@ -54,7 +54,7 @@ curl -fsSL https://raw.githubusercontent.com/wdjiangdev/liteprobe/main/install.s
 curl -fsSL https://probe.example.com/install.sh | bash -s -- agent --server https://probe.example.com --token 节点TOKEN
 ```
 
-- 批量安装：**节点 → 批量安装命令**（全局注册令牌）或 **分组** 页面的注册命令（分组注册令牌），所有机器用同一条命令，自动注册；同一台机器重复执行不会重复创建（按 machine-id 识别）。`--name 名称` 可指定节点名。
+- 批量安装：**节点 → 批量安装命令**（全局注册令牌）或 **分组** 页面的注册命令（分组注册令牌），所有机器用同一条命令，自动注册；同一台机器重复执行不会重复创建（按 machine-id 识别）：注册令牌只会新建节点或认领「待接入」节点，绝不会交出已接入节点的 token，所以已接入的机器重装请用该节点自己的「安装命令」（节点 token），或先在后台删除该节点。`--name 名称` 可指定节点名。
 - 安装命令无交互、无 TTY 也能跑（适合其他面板的批量远程执行或 SSH 批量下发），结束时打印 `LiteProbe Agent 安装成功：node "名称" (id)` 或明确的失败原因。
 - Agent 二进制优先从 GitHub Releases 下载，失败时从面板自身 `/download/agent-linux-{amd64,arm64}` 下载（`--from server` 可强制从面板下载）。
 - 安装到 `/opt/liteprobe-agent`，服务名 `liteprobe-agent`，同一台机器可同时运行服务端和 Agent，也可与其他探针 Agent 共存。

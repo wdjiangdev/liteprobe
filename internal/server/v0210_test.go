@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/gorilla/websocket"
+	"github.com/wdjiangdev/liteprobe/internal/proto"
 )
 
 func TestClientIPTrustedProxies(t *testing.T) {
@@ -83,5 +86,55 @@ func TestLoginLimitNotBypassedByForgedHeader(t *testing.T) {
 	}
 	if e := s.readAudit("login_fail", "", 0, 0); len(e) == 0 || e[0].IP != "127.0.0.1" {
 		t.Fatalf("audit should show the real peer: %+v", e)
+	}
+}
+
+func dialAgentEnv(t *testing.T, ts *httptest.Server, hello proto.Hello) proto.Envelope {
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	b, _ := proto.Encode(proto.TypeHello, hello)
+	c.WriteMessage(websocket.TextMessage, b)
+	return readEnv(t, c)
+}
+
+// A registration token + a known machine id must not return a claimed node's
+// token; the node's own token still works; pending nodes can still be claimed.
+func TestRegTokenNeverReturnsExistingNodeToken(t *testing.T) {
+	s, ts := newTestServer(t)
+	reg := s.store.D.Settings.RegToken
+	_, w := dialAgent(t, ts, proto.Hello{Token: reg, Hostname: "a", MachineID: "mid-a", Version: "0.2.10"})
+	if w.NodeToken == "" {
+		t.Fatal("first registration got no token")
+	}
+	env := dialAgentEnv(t, ts, proto.Hello{Token: reg, Hostname: "evil", MachineID: "mid-a", Version: "0.2.10"})
+	if env.T != proto.TypeError || strings.Contains(string(env.D), w.NodeToken) {
+		t.Fatalf("machine id takeover: %s %s", env.T, env.D)
+	}
+	// group token too
+	grp := s.store.D.Groups[0].RegToken
+	if env := dialAgentEnv(t, ts, proto.Hello{Token: grp, Hostname: "evil", MachineID: "mid-a", Version: "0.2.10"}); env.T != proto.TypeError {
+		t.Fatalf("group token takeover: %s", env.T)
+	}
+	// the node token reconnects fine
+	_, w2 := dialAgent(t, ts, proto.Hello{Token: w.NodeToken, Hostname: "a", MachineID: "mid-a", Version: "0.2.10"})
+	if w2.NodeID != w.NodeID || w2.NodeToken != "" {
+		t.Fatalf("node token reconnect: %+v", w2)
+	}
+	// a pending node with that machine id may be claimed by the reg token
+	s.store.mu.Lock()
+	s.store.D.Nodes = append(s.store.D.Nodes, &Node{ID: "pend1", Name: "P", Token: "tok-pend1", GroupID: "default", Pending: true, Info: NodeInfo{MachineID: "mid-p"}})
+	s.store.mu.Unlock()
+	_, w3 := dialAgent(t, ts, proto.Hello{Token: reg, Hostname: "p", MachineID: "mid-p", Version: "0.2.10"})
+	if w3.NodeID != "pend1" || w3.NodeToken != "tok-pend1" {
+		t.Fatalf("pending claim by machine id: %+v", w3)
+	}
+	if n := len(s.store.D.Nodes); n != 2 {
+		t.Fatalf("nodes = %d", n)
+	}
+	if len(w.NodeID) != 16 {
+		t.Fatalf("node id should be 64-bit hex: %q", w.NodeID)
 	}
 }

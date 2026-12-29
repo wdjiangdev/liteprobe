@@ -54,7 +54,7 @@ Upgrade: `bash install.sh upgrade-server [--version v0.1.0]`; uninstall: `bash i
 curl -fsSL https://probe.example.com/install.sh | bash -s -- agent --server https://probe.example.com --token NODE_TOKEN
 ```
 
-- Bulk install: **Nodes → Bulk install command** (global registration token) or the group's command on the **Groups** page; every machine runs the same command and registers itself; running it twice on one machine does not create a duplicate (matched by machine-id). `--name NAME` sets the node name.
+- Bulk install: **Nodes → Bulk install command** (global registration token) or the group's command on the **Groups** page; every machine runs the same command and registers itself; running it twice on one machine does not create a duplicate (matched by machine-id): a registration token only creates new nodes or claims pending ones and never hands out the token of a node that is already connected, so to reinstall a connected machine use that node's own install command (node token), or delete the node in the admin panel first. `--name NAME` sets the node name.
 - The command needs no TTY or interaction (fine for other panels' bulk exec or SSH loops) and ends with `LiteProbe Agent 安装成功：node "NAME" (id)` or a clear failure reason.
 - The agent binary comes from GitHub Releases first and falls back to the panel's own `/download/agent-linux-{amd64,arm64}` (`--from server` forces the panel).
 - Installs to `/opt/liteprobe-agent`, service `liteprobe-agent`; it can run next to the server and next to other monitoring agents.

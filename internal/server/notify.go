@@ -282,7 +282,7 @@ func cleanChannels(in []*Channel) []*Channel {
 			continue
 		}
 		if c.ID == "" || seen[c.ID] {
-			c.ID = NewID()
+			c.ID = uniqueID(func(id string) bool { return seen[id] })
 		}
 		seen[c.ID] = true
 		c.Name = clip(strings.TrimSpace(c.Name), 50)

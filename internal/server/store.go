@@ -228,7 +228,23 @@ type Store struct {
 	D      Data
 }
 
-func NewID() string { return RandHex(4) }
+// NewID returns a random 64-bit hex id. Use Store.newNodeID / uniqueID where
+// a collision with an existing id must be ruled out.
+func NewID() string { return RandHex(8) }
+
+// uniqueID returns a NewID not reported as taken.
+func uniqueID(taken func(string) bool) string {
+	for {
+		if id := NewID(); !taken(id) {
+			return id
+		}
+	}
+}
+
+// newNodeID returns an id no node uses. Caller holds the write lock.
+func (s *Store) newNodeID() string {
+	return uniqueID(func(id string) bool { return s.node(id) != nil })
+}
 
 func RandHex(n int) string {
 	b := make([]byte, n)
