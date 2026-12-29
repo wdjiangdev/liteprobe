@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -24,27 +25,26 @@ import (
 
 const cookieName = "lp_session"
 
-func HashPassword(p string) (string, error) {
-	b, err := bcrypt.GenerateFromPassword([]byte(p), bcrypt.DefaultCost)
-	return string(b), err
-}
+// maxPasswordBytes is bcrypt's input limit; longer passwords are refused
+// instead of being silently truncated.
+const maxPasswordBytes = 72
 
-// loginAllowed implements a small per-IP brute-force limit: 5 failures / 10 min.
-func (s *Server) loginAllowed(ip string, failed bool) bool {
-	s.loginMu.Lock()
-	defer s.loginMu.Unlock()
-	now := time.Now()
-	var keep []time.Time
-	for _, t := range s.loginFails[ip] {
-		if now.Sub(t) < 10*time.Minute {
-			keep = append(keep, t)
-		}
+const errPasswordTooLong = "密码不能超过 72 字节（约 24 个汉字）"
+
+// HashPassword returns a bcrypt hash. It never returns an empty hash without
+// an error, so callers that check the error can never store "".
+func HashPassword(p string) (string, error) {
+	if len(p) > maxPasswordBytes {
+		return "", errors.New(errPasswordTooLong)
 	}
-	if failed {
-		keep = append(keep, now)
+	b, err := bcrypt.GenerateFromPassword([]byte(p), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
 	}
-	s.loginFails[ip] = keep
-	return len(keep) < 5
+	if len(b) == 0 {
+		return "", errors.New("bcrypt returned an empty hash")
+	}
+	return string(b), nil
 }
 
 // ---------- notifications ----------

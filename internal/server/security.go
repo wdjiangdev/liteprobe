@@ -119,19 +119,22 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, v string, maxAge i
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
-	if !s.loginAllowed(ip, false) {
-		s.audit(r, "login_fail", "尝试次数过多", false)
+	// reserve an attempt slot before any password work: check and count are one step
+	if !s.login.reserve(ip, time.Now()) {
+		s.auditLoginFail(ip, "尝试次数过多")
 		httpErr(w, 429, "尝试次数过多，请 10 分钟后再试")
 		return
 	}
+	failed := false
+	defer func() { s.login.release(ip, failed, time.Now()) }()
 	var req struct{ Password, Code string }
 	decode(r, &req)
 	s.store.mu.RLock()
 	hash, secret, last := s.store.D.Settings.AdminHash, s.store.D.Settings.TOTPSecret, s.store.D.Settings.TOTPLastUse
 	s.store.mu.RUnlock()
 	if hash == "" || bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
-		s.loginAllowed(ip, true)
-		s.audit(r, "login_fail", "密码错误", false)
+		failed = true
+		s.auditLoginFail(ip, "密码错误")
 		time.Sleep(500 * time.Millisecond)
 		httpErr(w, 401, "密码错误")
 		return
@@ -144,8 +147,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !s.checkSecondFactor(secret, last, req.Code) {
-			s.loginAllowed(ip, true)
-			s.audit(r, "login_fail", "两步验证码错误", false)
+			failed = true
+			s.auditLoginFail(ip, "两步验证码错误")
 			time.Sleep(500 * time.Millisecond)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(401)
@@ -210,7 +213,15 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "新密码至少 8 位")
 		return
 	}
-	h, _ := HashPassword(req.New)
+	if len(req.New) > maxPasswordBytes {
+		httpErr(w, 400, errPasswordTooLong)
+		return
+	}
+	h, err := HashPassword(req.New)
+	if err != nil {
+		httpErr(w, 500, err.Error())
+		return
+	}
 	s.store.mu.Lock()
 	s.store.D.Settings.AdminHash = h
 	s.store.mu.Unlock()
@@ -376,10 +387,15 @@ func (s *Server) auditPath() string { return filepath.Join(s.opt.DataDir, "audit
 
 // audit appends one entry to <data>/audit.log (JSON lines).
 func (s *Server) audit(r *http.Request, action, detail string, ok bool) {
-	e := AuditEntry{Time: time.Now().Unix(), Action: action, Detail: clip(detail, 300), OK: ok}
+	ip := ""
 	if r != nil {
-		e.IP = s.clientIP(r)
+		ip = s.clientIP(r)
 	}
+	s.auditIP(ip, action, detail, ok)
+}
+
+func (s *Server) auditIP(ip, action, detail string, ok bool) {
+	e := AuditEntry{Time: time.Now().Unix(), IP: ip, Action: action, Detail: clip(detail, 300), OK: ok}
 	b, _ := json.Marshal(e)
 	auditMu.Lock()
 	defer auditMu.Unlock()

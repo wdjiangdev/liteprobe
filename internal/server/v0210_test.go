@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 	"testing/fstest"
 
 	"github.com/gorilla/websocket"
@@ -136,5 +138,105 @@ func TestRegTokenNeverReturnsExistingNodeToken(t *testing.T) {
 	}
 	if len(w.NodeID) != 16 {
 		t.Fatalf("node id should be 64-bit hex: %q", w.NodeID)
+	}
+}
+
+// Concurrent wrong logins: the check and the count are one step, so no more
+// than loginMaxFails requests ever reach bcrypt; audit entries are merged.
+func TestLoginLimitAtomicAndAuditMerged(t *testing.T) {
+	s, ts := newTestServer(t)
+	var wg sync.WaitGroup
+	codes := make(chan int, 30)
+	for i := 0; i < 30; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := http.Post(ts.URL+"/api/login", "application/json", strings.NewReader(`{"password":"nope"}`))
+			if err == nil {
+				codes <- r.StatusCode
+				r.Body.Close()
+			}
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	n401 := 0
+	for c := range codes {
+		if c == 401 {
+			n401++
+		} else if c != 429 {
+			t.Fatalf("unexpected status %d", c)
+		}
+	}
+	if n401 > loginMaxFails || n401 == 0 {
+		t.Fatalf("%d requests reached the password check", n401)
+	}
+	if e := s.readAudit("login_fail", "", 0, 0); len(e) != 1 {
+		t.Fatalf("want 1 merged audit entry, got %d", len(e))
+	}
+	s.loginHousekeeping(time.Now().Add(loginWindow + time.Minute))
+	e := s.readAudit("login_fail", "", 0, 0)
+	if len(e) != 2 || !strings.Contains(e[0].Detail, "29") {
+		t.Fatalf("summary entry: %+v", e)
+	}
+	// records expire and are dropped
+	s.loginHousekeeping(time.Now().Add(3 * loginWindow))
+	s.login.mu.Lock()
+	left := len(s.login.ips)
+	s.login.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d stale login records kept", left)
+	}
+}
+
+func TestLoginLimiterCap(t *testing.T) {
+	l := newLoginLimiter()
+	now := time.Now()
+	for i := 0; i < loginMaxIPs; i++ {
+		ip := "10.0." + itoa(i/256) + "." + itoa(i%256)
+		l.reserve(ip, now)
+		l.release(ip, true, now)
+	}
+	if l.reserve("192.0.2.1", now) {
+		t.Fatal("table over the cap accepted a new IP (should refuse while full of live records)")
+	}
+	if !l.reserve("192.0.2.1", now.Add(loginWindow+time.Second)) || len(l.ips) > loginMaxIPs {
+		t.Fatalf("expired records not reclaimed: %d", len(l.ips))
+	}
+	// global hourly audit cap
+	l2 := newLoginLimiter()
+	w := 0
+	for i := 0; i < loginAuditPerHr+20; i++ {
+		if ok, _ := l2.auditFail("10.1.0."+itoa(i), now); ok {
+			w++
+		}
+	}
+	if w != loginAuditPerHr {
+		t.Fatalf("hourly cap: wrote %d", w)
+	}
+	if out := l2.cleanup(now.Add(time.Hour + time.Second)); len(out) == 0 || out[len(out)-1].n != 20 {
+		t.Fatalf("overflow summary: %+v", out)
+	}
+}
+
+func TestPasswordLengthLimit(t *testing.T) {
+	if _, err := HashPassword(strings.Repeat("a", 73)); err == nil {
+		t.Fatal("73-byte password hashed")
+	}
+	if h, err := HashPassword(strings.Repeat("a", 72)); err != nil || h == "" {
+		t.Fatal("72-byte password refused", err)
+	}
+	s, ts := newTestServer(t)
+	adm, st, _ := login(t, ts, "x", "secret-pass", "")
+	if st != 200 {
+		t.Fatal("login")
+	}
+	before := s.store.D.Settings.AdminHash
+	st, m := adm.do("POST", "/api/admin/password", map[string]string{"old": "secret-pass", "new": strings.Repeat("密", 25)})
+	if st != 400 || m["code"] != "password_too_long" {
+		t.Fatalf("long password: %d %v", st, m)
+	}
+	if s.store.D.Settings.AdminHash != before || before == "" {
+		t.Fatal("hash changed or empty")
 	}
 }

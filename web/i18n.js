@@ -47,6 +47,7 @@ const I18N = {
     "err.backup_keep_failed": "保留旧数据失败",
     "err.backup_keep_hist_failed": "保留旧历史失败",
     "err.backup_not_liteprobe": "不是 LiteProbe 备份文件",
+    "err.password_too_long": "密码不能超过 72 字节（约 24 个汉字）",
     // @@ERRZH-END
   },
   en: {
@@ -90,6 +91,7 @@ const I18N = {
     "err.backup_keep_failed": "Could not keep the old data",
     "err.backup_keep_hist_failed": "Could not keep the old history",
     "err.backup_not_liteprobe": "Not a LiteProbe backup",
+    "err.password_too_long": "Password must be at most 72 bytes",
     // @@ERREN-END
     // @@EN-BEGIN
     "LiteProbe 探针": "LiteProbe",
@@ -669,6 +671,12 @@ const I18N = {
     "请保存下面 10 个备用码，手机丢失时可代替动态码登录，每个只能用一次。此处只显示这一次。": " Save these 10 backup codes; they replace the app code if you lose your phone, and each works once. They are shown only this time.",
     "下载 .txt": "Download .txt",
     "我已保存": "I've saved them",
+    "密码错误": "Wrong password",
+    "两步验证码错误": "Wrong 2FA code",
+    "尝试次数过多": "Too many attempts",
+    "10 分钟内另有 {0} 次失败登录（已合并）": "{0} more failed logins within 10 minutes (merged)",
+    "过去一小时另有 {0} 次失败登录超出记录上限，未逐条记录": "{0} more failed logins in the past hour exceeded the log limit and were not recorded one by one",
+    "（另有 {0} 次已合并）": " ({0} more merged)",
     "登录": "Sign in",
     "登录失败": "Sign-in failed",
     "退出": "Sign out",

@@ -106,10 +106,11 @@ var errCodes = map[string]string{
 	"请输入两步验证码":                        "totp_required",
 	"验证码错误":                           "totp_wrong",
 	"不是有效的备份文件（需要 LiteProbe 导出的 .tar.gz）": "backup_invalid",
-	"备份元信息损坏":         "backup_meta_corrupt",
-	"备份里没有 data.json": "backup_no_data",
-	"data.json 内容为空":  "backup_data_empty",
-	"没有可用的通知渠道":       "no_channel",
+	"备份元信息损坏":          "backup_meta_corrupt",
+	"备份里没有 data.json":  "backup_no_data",
+	"data.json 内容为空":   "backup_data_empty",
+	"没有可用的通知渠道":        "no_channel",
+	errPasswordTooLong: "password_too_long",
 }
 
 // errPrefixes map messages with a dynamic tail ("前缀：详情") to a code + detail.

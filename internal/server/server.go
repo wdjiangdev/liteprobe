@@ -96,8 +96,7 @@ type Server struct {
 
 	trusted []*net.IPNet // peers allowed to set forwarding headers
 
-	loginMu    sync.Mutex
-	loginFails map[string][]time.Time
+	login *loginLimiter
 }
 
 func New(opt Options) (*Server, error) {
@@ -118,7 +117,7 @@ func New(opt Options) (*Server, error) {
 	}
 	s := &Server{opt: opt, store: st, hist: history.NewStore(), alert: NewAlerter(),
 		rt: map[string]*nodeRT{}, svcRes: map[string]map[string]*taskRes{}, pingRes: map[string]map[string]*taskRes{},
-		traces: map[string]*traceEntry{}, svcNext: map[string]time.Time{}, loginFails: map[string][]time.Time{}}
+		traces: map[string]*traceEntry{}, svcNext: map[string]time.Time{}, login: newLoginLimiter()}
 	s.trusted = trusted
 	s.started = time.Now()
 	if err := s.alert.LoadFiring(s.alertStatePath()); err != nil && !os.IsNotExist(err) {
@@ -214,6 +213,9 @@ func (s *Server) loop(ctx context.Context) {
 				s.hist.Tick(now.Unix())
 				s.evalAlerts(now)
 				s.gcTraces(now)
+			}
+			if n%60 == 15 {
+				s.loginHousekeeping(now)
 			}
 			if n%120 == 30 {
 				s.retryGeo()

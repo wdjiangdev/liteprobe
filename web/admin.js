@@ -784,6 +784,18 @@ async function totpSetup() {
 }
 
 // ---- audit log ----
+// 登录失败等服务端写入的固定文案（日志里存中文），显示时翻译
+const AUDIT_DETAILS = { '密码错误': $t('密码错误'), '两步验证码错误': $t('两步验证码错误'), '尝试次数过多': $t('尝试次数过多') };
+function auditDetailText(d) {
+  d = String(d || '');
+  let m = d.match(/^10 分钟内另有 (\d+) 次失败登录（已合并）$/);
+  if (m) return $t('10 分钟内另有 {0} 次失败登录（已合并）', [m[1]]);
+  m = d.match(/^过去一小时另有 (\d+) 次失败登录超出记录上限，未逐条记录$/);
+  if (m) return $t('过去一小时另有 {0} 次失败登录超出记录上限，未逐条记录', [m[1]]);
+  m = d.match(/^(.*)（另有 (\d+) 次已合并）$/);
+  if (m) return (AUDIT_DETAILS[m[1]] || m[1]) + $t('（另有 {0} 次已合并）', [m[2]]);
+  return AUDIT_DETAILS[d] || d;
+}
 const AUDIT_ACTIONS = { login: $t('登录'), login_fail: $t('登录失败'), logout: $t('退出'), password: $t('修改密码'), settings: $t('修改设置'), node_save: $t('保存节点'), node_delete: $t('删除节点'), node_batch: $t('批量操作'),
   group_save: $t('保存分组'), group_delete: $t('删除分组'), service_save: $t('保存服务监控'), service_delete: $t('删除服务监控'), ping_save: $t('保存延迟任务'), ping_delete: $t('删除延迟任务'), alert_test: $t('测试通知'),
   backup_restore: $t('导入备份'), backup_local: $t('本地备份'), komari_import: $t('komari 导入（旧版）'), session_revoke: $t('撤销会话'), totp_enable: $t('开启两步验证'), totp_disable: $t('关闭两步验证'),
@@ -806,7 +818,7 @@ async function audit() {
 function renderAudit() {
   const per = 50, pages = Math.max(1, Math.ceil(AUD.list.length / per));
   const rows = AUD.list.slice(AUD.page * per, AUD.page * per + per);
-  $('#auList').innerHTML = rows.length ? `<div class="aud card">${rows.map(e => `<div class="au ${e.ok ? '' : 'fail'}"><span class="au-t muted num">${tmFull(e.time)}</span><span class="tag ${e.ok ? '' : 'bad'}">${esc(AUDIT_ACTIONS[e.action] || e.action)}</span>${e.ok ? '' : ('<span class="bad">' + $t('失败') + '</span>')}<span class="au-d">${esc(e.detail || '')}</span><span class="au-ip muted num">${esc(e.ip || $t('系统'))}</span></div>`).join('')}</div>
+  $('#auList').innerHTML = rows.length ? `<div class="aud card">${rows.map(e => `<div class="au ${e.ok ? '' : 'fail'}"><span class="au-t muted num">${tmFull(e.time)}</span><span class="tag ${e.ok ? '' : 'bad'}">${esc(AUDIT_ACTIONS[e.action] || e.action)}</span>${e.ok ? '' : ('<span class="bad">' + $t('失败') + '</span>')}<span class="au-d">${esc(auditDetailText(e.detail))}</span><span class="au-ip muted num">${esc(e.ip || $t('系统'))}</span></div>`).join('')}</div>
     <div class="pager"><button class="btn sm" id="auPrev" ${AUD.page ? '' : 'disabled'}>${$t('上一页')}</button><span class="muted num">${$t('{0} / {1} · 共 {2} 条', [AUD.page + 1, pages, AUD.list.length])}</span><button class="btn sm" id="auNext" ${AUD.page + 1 < pages ? '' : 'disabled'}>${$t('下一页')}</button></div>` : empty($t('没有符合条件的记录'));
   if ($('#auPrev')) { $('#auPrev').onclick = () => { AUD.page--; renderAudit(); }; $('#auNext').onclick = () => { AUD.page++; renderAudit(); }; }
 }

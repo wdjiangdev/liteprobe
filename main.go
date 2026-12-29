@@ -68,11 +68,17 @@ func main() {
 		}
 		st := s.Store()
 		if *pass != "" {
-			h, _ := server.HashPassword(*pass)
+			h, err := server.HashPassword(*pass)
+			if err != nil {
+				log.Fatal(err)
+			}
 			st.D.Settings.AdminHash = h
 		} else if st.D.Settings.AdminHash == "" {
 			p := server.RandHex(8)
-			h, _ := server.HashPassword(p)
+			h, err := server.HashPassword(p)
+			if err != nil {
+				log.Fatal(err)
+			}
 			st.D.Settings.AdminHash = h
 			log.Printf("未设置管理员密码，已生成初始密码：%s （请登录后修改，或用 liteprobe passwd 重置）", p)
 		}
@@ -106,12 +112,18 @@ func main() {
 		if *pass != "" && len(*pass) < 8 {
 			log.Fatal("密码至少 8 位")
 		}
+		if len(*pass) > 72 {
+			log.Fatal("密码不能超过 72 字节（约 24 个汉字）")
+		}
 		st, err := server.LoadStore(filepath.Join(*data, "data.json"))
 		if err != nil {
 			log.Fatal(err)
 		}
 		if *pass != "" {
-			h, _ := server.HashPassword(*pass)
+			h, err := server.HashPassword(*pass)
+			if err != nil || h == "" {
+				log.Fatalf("生成密码哈希失败：%v", err)
+			}
 			st.D.Settings.AdminHash = h
 			st.D.Sessions = nil // sign out everywhere
 		}
