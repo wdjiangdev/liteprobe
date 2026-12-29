@@ -303,7 +303,7 @@ header h1{font-weight:650;letter-spacing:.01em}
 .gtabs button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:13px;line-height:1;padding:0 10px;height:26px;cursor:pointer;white-space:nowrap;border-radius:5px;display:inline-flex;align-items:center}
 .gtabs button:hover{color:var(--fg)}
 .gtabs button.on{color:var(--fg);font-weight:600;background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.08),inset 0 -2px 0 var(--accent)}
-.gtabs button i{font:normal 11.5px/1 var(--mono);color:var(--muted);margin-left:6px;display:inline-flex;align-items:center;height:1em;font-variant-numeric:tabular-nums}
+.gtabs button i{font:normal 13px/1 var(--mono);color:var(--muted);margin-left:6px;display:inline-flex;align-items:center;font-variant-numeric:tabular-nums}
 .gtabs button.on i{color:var(--accent-ink)}
 .fchips{display:inline-flex;gap:6px}
 .fchips:empty{display:none}
