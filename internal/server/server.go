@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wdjiangdev/liteprobe/internal/history"
@@ -80,7 +81,7 @@ type Server struct {
 	store *Store
 	hist  *history.Store
 	alert *Alerter
-	loc   *time.Location
+	loc   atomic.Pointer[time.Location] // display timezone; read via tz(), replaced by setLoc on settings change
 
 	mu      sync.Mutex
 	rt      map[string]*nodeRT
@@ -157,7 +158,15 @@ func (s *Server) setLoc() {
 	if err != nil {
 		loc = time.FixedZone("CST", 8*3600)
 	}
-	s.loc = loc
+	s.loc.Store(loc)
+}
+
+// tz returns the configured timezone (safe for concurrent use).
+func (s *Server) tz() *time.Location {
+	if l := s.loc.Load(); l != nil {
+		return l
+	}
+	return time.FixedZone("CST", 8*3600)
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -261,7 +270,7 @@ func (s *Server) nodeOnline(id string) bool {
 }
 
 func (s *Server) daysLeft(expire string, now time.Time) int {
-	return daysLeftAt(expire, now, s.loc)
+	return daysLeftAt(expire, now, s.tz())
 }
 
 func (s *Server) evalAlerts(now time.Time) {

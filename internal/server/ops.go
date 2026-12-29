@@ -48,7 +48,7 @@ func AdvanceExpire(expire, cycle string, today time.Time) (string, bool) {
 }
 
 func (s *Server) autoRenew(now time.Time) {
-	today := now.In(s.loc)
+	today := now.In(s.tz())
 	var logs []string
 	s.store.mu.Lock()
 	for _, n := range s.store.D.Nodes {

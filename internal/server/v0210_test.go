@@ -386,3 +386,30 @@ func TestNodeSaveWhitelistsPublicText(t *testing.T) {
 		t.Fatal("markup in public state")
 	}
 }
+
+// Changing the timezone while pages are served must not race (go test -race).
+func TestTimezoneChangeNoRace(t *testing.T) {
+	s, ts := newTestServer(t)
+	adm, _, _ := login(t, ts, "x", "secret-pass", "")
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			tz := "Asia/Shanghai"
+			if i%2 == 0 {
+				tz = "UTC"
+			}
+			adm.do("POST", "/api/admin/settings", map[string]any{"timezone": tz})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			s.publicState(false)
+			s.daysLeft("2030-01-01", time.Now())
+			s.maybeAutoBackup(time.Now())
+		}
+	}()
+	wg.Wait()
+}

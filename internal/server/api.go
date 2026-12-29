@@ -339,7 +339,7 @@ func (s *Server) publicState(admin bool) State {
 			IPv4: n.Info.IPv4 != "", IPv6: n.Info.IPv6 != "", Version: n.Info.Version, LastSeen: n.Info.LastSeen,
 			TrafficUsed: n.Traffic.Used(n.Mode), TrafficIn: n.Traffic.In, TrafficOut: n.Traffic.Out, PeriodUp: n.Traffic.Out, PeriodDown: n.Traffic.In,
 			TrafficQuota: uint64(n.QuotaGB * (1 << 30)), TrafficMode: firstNonEmpty(n.Mode, "sum"),
-			TrafficReset: NextReset(now.In(s.loc), n.ResetDay).Unix(),
+			TrafficReset: NextReset(now.In(s.tz()), n.ResetDay).Unix(),
 			Expire:       n.Expire, Price: n.Price, Currency: n.Currency, Cycle: n.Cycle, Labels: n.Labels,
 			Tags: ParseTags(n.Tags), PublicRemark: n.PublicRemark}
 		if d := s.daysLeft(n.Expire, now); d != -9999 {

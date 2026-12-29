@@ -347,7 +347,7 @@ func TestAdvanceExpireAndAutoRenew(t *testing.T) {
 		}
 	}
 	s, _ := newTestServer(t)
-	s.loc = loc
+	s.loc.Store(loc)
 	s.store.mu.Lock()
 	s.store.D.Nodes = append(s.store.D.Nodes,
 		&Node{ID: "r1", Name: "Renew Me", GroupID: "default", Expire: "2026-03-01", Cycle: "月", AutoRenew: true},

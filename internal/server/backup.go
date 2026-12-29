@@ -282,7 +282,7 @@ func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+BackupName(time.Now(), s.loc)+`"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+BackupName(time.Now(), s.tz())+`"`)
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	w.Write(buf.Bytes())
 }
@@ -391,7 +391,7 @@ func (s *Server) WriteLocalBackup(withHist bool, keep int) (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	name := BackupName(time.Now(), s.loc)
+	name := BackupName(time.Now(), s.tz())
 	if err := fsutil.WriteAtomic(filepath.Join(dir, name), buf.Bytes(), 0600); err != nil {
 		return "", err
 	}
@@ -436,7 +436,7 @@ func (s *Server) maybeAutoBackup(now time.Time) {
 	if !on {
 		return
 	}
-	n := now.In(s.loc)
+	n := now.In(s.tz())
 	if n.Hour() < 4 {
 		return
 	}

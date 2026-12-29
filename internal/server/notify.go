@@ -74,11 +74,11 @@ func (s *Server) notify(as AlertSettings, e Event) error {
 	s.store.mu.RLock()
 	site := s.store.D.Settings.SiteTitle
 	s.store.mu.RUnlock()
-	title := RenderTemplate(as.TitleTpl, e, site, s.loc)
+	title := RenderTemplate(as.TitleTpl, e, site, s.tz())
 	if e.Lang == "" {
 		e.Lang = NormLang(as.Lang)
 	}
-	body := RenderTemplate(bodyTplFor(e.Lang, as.BodyTpl), e, site, s.loc)
+	body := RenderTemplate(bodyTplFor(e.Lang, as.BodyTpl), e, site, s.tz())
 	var errs []string
 	sent := 0
 	for _, ch := range as.Channels {
