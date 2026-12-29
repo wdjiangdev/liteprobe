@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.2.16 - 2026-12-29
+
+English: In the table view, tags now sit right next to short node names (the name no longer reserves a fixed 48px minimum width).
+
+- **表格视图短名字与标签贴紧**。节点名原有 48px 最小宽度，像「HK」这样的短名字后面会空出一截再跟标签；去掉最小宽度后标签紧跟名字。长名字带多个标签时标签仍先收缩（已有 `flex-shrink:1000`），名字不会被标签挤掉；Service Worker 缓存 v21
+
 ## v0.2.15 - 2026-12-29
 
 English: "Select all" switch next to multi-select node lists in admin dialogs (latency task sources, service monitor runners), with indeterminate state for partial selection.
