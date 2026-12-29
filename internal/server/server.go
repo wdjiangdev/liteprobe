@@ -101,6 +101,8 @@ type Server struct {
 	assets  map[string]string // embedded /x.css|/x.js → content hash (set by routes)
 
 	login *loginLimiter
+	sens  *loginLimiter // rate limit for password-verifying admin ops (change pw / TOTP)
+	wsN   atomic.Int64  // live agent WebSocket connections (capped)
 }
 
 func New(opt Options) (*Server, error) {
@@ -121,7 +123,7 @@ func New(opt Options) (*Server, error) {
 	}
 	s := &Server{opt: opt, store: st, hist: history.NewStore(), alert: NewAlerter(),
 		rt: map[string]*nodeRT{}, svcRes: map[string]map[string]*taskRes{}, pingRes: map[string]map[string]*taskRes{},
-		traces: map[string]*traceEntry{}, svcNext: map[string]time.Time{}, login: newLoginLimiter()}
+		traces: map[string]*traceEntry{}, svcNext: map[string]time.Time{}, login: newLoginLimiter(), sens: newLoginLimiter()}
 	s.trusted = trusted
 	s.started = time.Now()
 	if err := s.alert.LoadFiring(s.alertStatePath()); err != nil && !os.IsNotExist(err) {
@@ -376,7 +378,7 @@ func (s *Server) evalAlerts(now time.Time) {
 		if e.NoNotify {
 			continue
 		}
-		go s.notify(as, e)
+		go s.notifyRetry(as, e)
 	}
 }
 

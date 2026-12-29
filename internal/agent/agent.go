@@ -43,10 +43,11 @@ type savedConfig struct {
 }
 
 type Agent struct {
-	opt  Options
-	col  *Collector
-	conn *websocket.Conn
-	wmu  sync.Mutex
+	opt      Options
+	col      *Collector
+	conn     *websocket.Conn
+	wmu      sync.Mutex
+	traceSem chan struct{} // bounds concurrent traceroutes
 
 	mu         sync.Mutex
 	interval   int
@@ -75,7 +76,7 @@ func New(opt Options) *Agent {
 			}
 		}
 	}
-	return &Agent{opt: opt, col: NewCollector(opt.Proc, opt.Root), interval: 2, runners: map[string]*runner{}}
+	return &Agent{opt: opt, col: NewCollector(opt.Proc, opt.Root), interval: 2, runners: map[string]*runner{}, traceSem: make(chan struct{}, 2)}
 }
 
 // Run connects forever with exponential backoff.
@@ -198,8 +199,6 @@ func wsURL(server string) (string, error) {
 	u.Path += "/ws/agent"
 	return u.String(), nil
 }
-
-func (a *Agent) send(t string, v any) error { return a.sendOn(nil, t, v) }
 
 // sendOn writes one frame on conn — only while conn is still the current
 // connection, so a report loop of an ended session can never write on the
@@ -329,7 +328,7 @@ func (a *Agent) session(ctx context.Context) error {
 	a.mu.Lock()
 	h.IPv4, h.IPv6 = a.ipv4, a.ipv6
 	a.mu.Unlock()
-	if err := a.send(proto.TypeHello, h); err != nil {
+	if err := a.sendOn(conn, proto.TypeHello, h); err != nil {
 		return err
 	}
 
@@ -377,7 +376,7 @@ func (a *Agent) session(ctx context.Context) error {
 		case proto.TypeTrace:
 			var tr proto.TraceRequest
 			if json.Unmarshal(env.D, &tr) == nil {
-				go a.trace(tr)
+				go a.trace(tr, conn)
 			}
 		case proto.TypeUpdate:
 			var up proto.UpdateInfo
@@ -569,7 +568,12 @@ func (a *Agent) ipLoop(ctx context.Context, ready chan struct{}) {
 		} else if changed {
 			h := proto.Hello{Version: a.opt.Version, IPv4: v4, IPv6: v6}
 			a.col.HostInfo(&h)
-			a.send(proto.TypeInfo, h)
+			a.wmu.Lock()
+			conn := a.conn
+			a.wmu.Unlock()
+			if conn != nil {
+				a.sendOn(conn, proto.TypeInfo, h) // identity-checked: never on a newer session
+			}
 		}
 		select {
 		case <-ctx.Done():

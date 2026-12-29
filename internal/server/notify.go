@@ -69,6 +69,21 @@ func RenderTemplate(tpl string, e Event, site string, loc *time.Location) string
 var KINDNames = map[string]string{"offline": "上下线", "cpu": "CPU", "mem": "内存", "disk": "硬盘", "loss": "丢包", "latency": "延迟",
 	"traffic": "流量", "renew": "到期", "service": "服务", "ssl": "证书", "test": "测试"}
 
+// notifyRetry delivers with retries: alert state already advanced when the
+// event was produced, so a transient channel failure must not lose it.
+func (s *Server) notifyRetry(as AlertSettings, e Event) {
+	for i, wait := range []time.Duration{0, 30 * time.Second, 2 * time.Minute} {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		if err := s.notify(as, e); err == nil {
+			return
+		} else if i == 2 {
+			log.Printf("notify %s: giving up after retries: %v", e.Key, err)
+		}
+	}
+}
+
 // notify delivers an event to its channels (all enabled ones when none listed).
 func (s *Server) notify(as AlertSettings, e Event) error {
 	s.store.mu.RLock()

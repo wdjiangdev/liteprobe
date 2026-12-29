@@ -245,7 +245,51 @@ func rollbackLocked(exe string, p pendingUpdate, reason string) {
 }
 
 // selfUpdate downloads the new binary from the server and installs it as a trial.
+// versionLess compares dotted versions ("v0.1.2"); non-numeric ("dev")
+// never counts as less, so dev builds are not auto-updated either way.
+func versionLess(a, b string) bool {
+	parse := func(v string) ([]int, bool) {
+		v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+		if v == "" {
+			return nil, false
+		}
+		var out []int
+		for _, p := range strings.Split(v, ".") {
+			n, err := strconv.Atoi(p)
+			if err != nil {
+				return nil, false
+			}
+			out = append(out, n)
+		}
+		return out, true
+	}
+	av, ok1 := parse(a)
+	bv, ok2 := parse(b)
+	if !ok1 || !ok2 {
+		return false
+	}
+	for i := 0; i < len(av) || i < len(bv); i++ {
+		var x, y int
+		if i < len(av) {
+			x = av[i]
+		}
+		if i < len(bv) {
+			y = bv[i]
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
 func (a *Agent) selfUpdate(up proto.UpdateInfo) {
+	// Downgrade/replay guard: only ever move forward. A compromised or
+	// misconfigured server must not loop-install an older binary.
+	if !versionLess(a.opt.Version, up.Version) {
+		log.Printf("update to %s refused: not newer than current %s", up.Version, a.opt.Version)
+		return
+	}
 	if !updMu.TryLock() {
 		log.Printf("update to %s: another update is in progress", up.Version)
 		return

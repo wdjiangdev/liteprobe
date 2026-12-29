@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -16,10 +17,11 @@ import (
 // Collector reads metrics from procfs (optionally a host /proc mounted into
 // a container, e.g. /host/proc) and is cgroup-aware for CPU/memory limits.
 type Collector struct {
-	Proc   string // procfs root, default /proc
-	Root   string // filesystem root for disk usage, default /
-	cgroup bool   // use cgroup CPU numbers (container without host /proc, CPU quota set)
-	cgMem  bool   // use cgroup memory numbers (container with a memory limit below host total)
+	mu     sync.Mutex // Collect/HostInfo may run from overlapping sessions
+	Proc   string     // procfs root, default /proc
+	Root   string     // filesystem root for disk usage, default /
+	cgroup bool       // use cgroup CPU numbers (container without host /proc, CPU quota set)
+	cgMem  bool       // use cgroup memory numbers (container with a memory limit below host total)
 
 	lastTotal, lastIdle uint64
 	lastCgUsage         uint64
@@ -380,6 +382,8 @@ func statfs(p string) (total, used uint64) {
 }
 
 func (c *Collector) Collect() *proto.Report {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	r := &proto.Report{}
 	if b, err := os.ReadFile(c.p("uptime")); err == nil {
 		f := strings.Fields(string(b))
@@ -440,6 +444,8 @@ func (c *Collector) Collect() *proto.Report {
 
 // HostInfo fills the static part of Hello.
 func (c *Collector) HostInfo(h *proto.Hello) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	h.Arch = runtime.GOARCH
 	h.Hostname, _ = os.Hostname()
 	if hn := strings.TrimSpace(readStr(c.p("sys/kernel/hostname"))); hn != "" && c.Proc != "/proc" {

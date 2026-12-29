@@ -2,6 +2,17 @@
 
 ## v0.2.21 - 2026-12-29
 
+English: Third batch of the v0.2.16 code review, part 2 (server/agent robustness): agent WebSocket connections are capped and per-connection report/result/heartbeat rates limited; known-token auth no longer takes the global write lock; LastSeen only moves on reports so crash-looping agents still trigger offline alerts, and a stale report from a previous session no longer reads as online; password-verifying admin ops (change password, enable/disable TOTP) are rate-limited per IP; alert delivery retries instead of losing events on transient channel failure; agent Collector is mutex-guarded across overlapping sessions, all sends are connection-identity-checked, traceroutes are concurrency-capped, ICMP replies must come from the target (and carry our id on raw sockets), and self-update refuses non-newer versions. Self-update signature verification is not added: it needs a signing-key setup; the existing SHA-256 + trial/rollback remains, and the downgrade guard closes the loop-install path.
+
+- **agent 连接与上报限速**（审查中危）：同时在线的 agent WebSocket 上限 1024；单连接上报最快 500ms 一帧、任务结果 200ms、心跳 pong 1 秒，超速帧直接丢弃，单个失控 agent 刷不垮主控
+- **已知令牌认证不再走全局写锁**（审查中危）：节点令牌命中走读锁快路径，只有注册/认领才取写锁，全队重连风暴不再串行堵住上报与 API
+- **离线判定按最后上报算**（审查中危）：LastSeen 只在收到上报时更新，连接/断开不再刷新——崩溃循环的 agent 也能触发离线告警；新会话注册时清掉上一会话的残留上报，重连瞬间不再冒充在线
+- **改密/开关 TOTP 限速**（审查中危）：与登录同口径按 IP 限速（10 分钟 5 次失败），会话被盗也无法无限猜旧密码；失败加 300ms 延迟
+- **告警投递重试**（审查中危）：渠道瞬时故障时 30 秒、2 分钟后各重试一次，不再因状态已推进而永久丢失 firing 通知
+- **agent 侧健壮性**（审查中危）：Collector 加锁，跨 session 并发采集不再竞态；所有发送都做连接身份校验，旧会话的 trace/IP 上报不会写到新连接上；traceroute 并发上限 2；ICMP 回包必须来自目标本身（raw socket 还须带本进程 id），伪造回包刷不了延迟/丢包数；自更新拒绝非更新版本，防降级循环安装。签名校验未做：需要先建签名密钥体系，现保留 SHA-256 校验+trial 回滚，残余风险是主控被攻陷时可推送任意新版本二进制
+
+## v0.2.21 - 2026-12-29
+
 English: The table view now shows a node's public remark (after the spec line), and the tag area is wider so two tags fit next to the name instead of the second being clipped.
 
 - **列表视图显示公开备注**。此前公开备注只在卡片视图显示，列表视图只能悬停名字看 tooltip；现在列表名称第二行规格后跟「· 公开备注」，过长省略号、悬停看全文

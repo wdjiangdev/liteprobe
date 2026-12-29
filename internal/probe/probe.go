@@ -135,15 +135,28 @@ func icmpOnce(conn *icmp.PacketConn, nw string, ipa *net.IPAddr, typ icmp.Type, 
 	conn.SetReadDeadline(deadline)
 	buf := make([]byte, 1500)
 	for {
-		n, _, err := conn.ReadFrom(buf)
+		n, peer, err := conn.ReadFrom(buf)
 		if err != nil {
 			return 0, err
+		}
+		// Only the target itself may answer: a forged reply from another
+		// host must not fake latency/loss numbers.
+		if pa, ok := peer.(*net.IPAddr); ok && !pa.IP.Equal(ipa.IP) {
+			continue
+		}
+		if pa, ok := peer.(*net.UDPAddr); ok && !pa.IP.Equal(ipa.IP) {
+			continue
 		}
 		rm, err := icmp.ParseMessage(proto, buf[:n])
 		if err != nil {
 			continue
 		}
 		if e, ok := rm.Body.(*icmp.Echo); ok && e.Seq == seq && (rm.Type == ipv4.ICMPTypeEchoReply || rm.Type == ipv6.ICMPTypeEchoReply) {
+			// Raw sockets see every reply on the host: require our id too.
+			// Datagram (udp) sockets get a kernel-assigned id, so skip there.
+			if !strings.HasPrefix(nw, "udp") && e.ID != id {
+				continue
+			}
 			return time.Since(start), nil
 		}
 		if time.Now().After(deadline) {

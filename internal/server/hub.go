@@ -143,7 +143,15 @@ func clientIPFrom(r *http.Request, trusted []*net.IPNet) string {
 	return peer.String()
 }
 
+const maxAgentConns = 1024 // hard cap on simultaneous agent WebSockets
+
 func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
+	if s.wsN.Add(1) > maxAgentConns {
+		s.wsN.Add(-1)
+		httpErr(w, 503, "too many agent connections")
+		return
+	}
+	defer s.wsN.Add(-1)
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -187,7 +195,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	oldIP := n.Info.IPv4 + n.Info.IPv6
 	n.Info = proto2info(hello, n.Info)
 	fillRemote(&n.Info, remote)
-	n.Info.LastSeen = time.Now().Unix()
+	if n.Info.LastSeen == 0 {
+		n.Info.LastSeen = time.Now().Unix() // first sighting only; reports move it after that
+	}
 	needGeo := !s.store.D.Settings.NoGeo && (n.Info.Country == "" || oldIP != n.Info.IPv4+n.Info.IPv6)
 	geoIP := geoAddr(n.Info, remote)
 	name := n.Name
@@ -234,6 +244,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		rt.conn.ws.Close()
 	}
 	rt.conn = c
+	rt.rep, rt.repAt = nil, 0 // stale report from a previous session must not read as online
 	rt.connectedAt = time.Now().Unix()
 	s.mu.Unlock()
 	s.store.mu.Unlock()
@@ -251,15 +262,14 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 			rt.conn = nil
 		}
 		s.mu.Unlock()
-		s.store.mu.Lock()
-		if n := s.store.node(node.ID); n != nil {
-			n.Info.LastSeen = time.Now().Unix()
-		}
-		s.store.mu.Unlock()
+		// LastSeen is deliberately NOT refreshed on disconnect: offline
+		// duration counts from the last report, so a crash-looping agent
+		// still triggers the offline alert.
 		log.Printf("agent disconnected: %s (%s)", name, node.ID)
 	}()
 
 	ws.SetPongHandler(func(string) error { ws.SetReadDeadline(time.Now().Add(90 * time.Second)); return nil })
+	var lastReport, lastResults, lastPong time.Time
 	for {
 		ws.SetReadDeadline(time.Now().Add(90 * time.Second))
 		_, msg, err := ws.ReadMessage()
@@ -272,13 +282,24 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch env.T {
 		case proto.TypePing: // app-level heartbeat: prove the server is alive
-			c.push(proto.TypePong, nil)
+			if time.Since(lastPong) >= time.Second {
+				lastPong = time.Now()
+				c.push(proto.TypePong, nil)
+			}
 		case proto.TypeReport:
+			if time.Since(lastReport) < 500*time.Millisecond {
+				continue // report flood: drop, agents report every 1-2s
+			}
+			lastReport = time.Now()
 			var rep proto.Report
 			if json.Unmarshal(env.D, &rep) == nil {
 				s.onReport(node.ID, &rep)
 			}
 		case proto.TypeTaskResult:
+			if time.Since(lastResults) < 200*time.Millisecond {
+				continue
+			}
+			lastResults = time.Now()
 			var res []proto.TaskResult
 			if json.Unmarshal(env.D, &res) == nil {
 				s.onTaskResults(node.ID, res)
@@ -353,11 +374,19 @@ const errMachineTaken = "this machine is already registered as a node; reinstall
 // walk away with a pending node's own token. A machine id that belongs to an
 // already claimed node is refused.
 func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string, string) {
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
 	if h.Token == "" {
 		return nil, "", ""
 	}
+	// Fast path under the read lock: the common case (known node token)
+	// must not take the global write lock and stall every report/API call.
+	s.store.mu.RLock()
+	n := s.store.nodeByToken(h.Token)
+	s.store.mu.RUnlock()
+	if n != nil {
+		return n, "", ""
+	}
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
 	if n := s.store.nodeByToken(h.Token); n != nil {
 		return n, "", ""
 	}
@@ -384,10 +413,10 @@ func (s *Server) authAgent(h proto.Hello, remote string) (*Node, string, string)
 	if name == "" || name == "(none)" || name == "localhost" {
 		name = "node-" + RandHex(2)
 	}
-	n := &Node{ID: s.store.newNodeID(), Name: clip(name, 100), Token: RandHex(16), GroupID: g.ID, ResetDay: 1, Mode: "sum", Currency: "CNY", Sort: len(s.store.D.Nodes)}
-	s.store.D.Nodes = append(s.store.D.Nodes, n)
-	log.Printf("auto-registered node %s (%s) in group %s", name, n.ID, g.Name)
-	return n, n.Token, ""
+	nn := &Node{ID: s.store.newNodeID(), Name: clip(name, 100), Token: RandHex(16), GroupID: g.ID, ResetDay: 1, Mode: "sum", Currency: "CNY", Sort: len(s.store.D.Nodes)}
+	s.store.D.Nodes = append(s.store.D.Nodes, nn)
+	log.Printf("auto-registered node %s (%s) in group %s", name, nn.ID, g.Name)
+	return nn, nn.Token, ""
 }
 
 // claimPending binds a registering agent to a pending imported node. Only two

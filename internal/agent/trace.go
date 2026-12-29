@@ -13,6 +13,7 @@ import (
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
 
+	"github.com/gorilla/websocket"
 	"github.com/wdjiangdev/liteprobe/internal/proto"
 )
 
@@ -22,27 +23,35 @@ var safeTarget = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.\-:]{0,252}$`)
 
 // trace runs a traceroute. Only a validated host/IP is accepted; no shell
 // is involved and the target is passed after "--" to block option injection.
-func (a *Agent) trace(req proto.TraceRequest) {
+func (a *Agent) trace(req proto.TraceRequest, conn *websocket.Conn) {
 	res := proto.TraceResult{ID: req.ID, Target: req.Target}
 	if !safeTarget.MatchString(req.Target) {
 		res.Err, res.Done = "invalid target", true
-		a.send(proto.TypeTraceRes, res)
+		a.sendOn(conn, proto.TypeTraceRes, res)
+		return
+	}
+	select {
+	case a.traceSem <- struct{}{}:
+		defer func() { <-a.traceSem }()
+	default:
+		res.Err, res.Done = "too many concurrent traces", true
+		a.sendOn(conn, proto.TypeTraceRes, res)
 		return
 	}
 	max := req.MaxHop
 	if max <= 0 || max > 64 {
 		max = 30
 	}
-	err := a.icmpTrace(&res, max)
+	err := a.icmpTrace(&res, max, conn)
 	if err != nil {
 		res.Hops = nil
 		a.systemTrace(&res, max, err)
 	}
 	res.Done = true
-	a.send(proto.TypeTraceRes, res)
+	a.sendOn(conn, proto.TypeTraceRes, res)
 }
 
-func (a *Agent) icmpTrace(res *proto.TraceResult, max int) error {
+func (a *Agent) icmpTrace(res *proto.TraceResult, max int, conn *websocket.Conn) error {
 	ipa, err := net.ResolveIPAddr("ip4", res.Target)
 	if err != nil {
 		return err
@@ -98,7 +107,7 @@ func (a *Agent) icmpTrace(res *proto.TraceResult, max int) error {
 			}
 		}
 		res.Hops = append(res.Hops, hop)
-		a.send(proto.TypeTraceRes, *res) // progressive update
+		a.sendOn(conn, proto.TypeTraceRes, *res) // progressive update
 		if reached {
 			break
 		}

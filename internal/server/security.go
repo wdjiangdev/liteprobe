@@ -203,16 +203,43 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, ok())
 }
 
+// sensitiveOK rate-limits password-verifying admin operations per IP, so a
+// stolen session cannot guess the old password without bound. Callers must
+// report the outcome via sensitiveDone.
+func (s *Server) sensitiveOK(w http.ResponseWriter, r *http.Request) bool {
+	if s.sens == nil {
+		s.sens = newLoginLimiter()
+	}
+	if !s.sens.reserve(s.clientIP(r), time.Now()) {
+		httpErr(w, 429, "尝试次数过多，请 10 分钟后再试")
+		return false
+	}
+	return true
+}
+
+func (s *Server) sensitiveDone(r *http.Request, failed bool) {
+	if s.sens != nil {
+		s.sens.release(s.clientIP(r), failed, time.Now())
+	}
+}
+
 func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
+	if !s.sensitiveOK(w, r) {
+		return
+	}
+	failed := true
+	defer func() { s.sensitiveDone(r, failed) }()
 	var req struct{ Old, New string }
 	decode(r, &req)
 	s.store.mu.RLock()
 	hash := s.store.D.Settings.AdminHash
 	s.store.mu.RUnlock()
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Old)) != nil {
+		time.Sleep(300 * time.Millisecond)
 		httpErr(w, 400, "原密码错误")
 		return
 	}
+	failed = false
 	if len(req.New) < 8 {
 		httpErr(w, 400, "新密码至少 8 位")
 		return
@@ -331,6 +358,11 @@ func qrImage(c *qr.Code, scale int) image.Image {
 }
 
 func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
+	if !s.sensitiveOK(w, r) {
+		return
+	}
+	failed := true
+	defer func() { s.sensitiveDone(r, failed) }()
 	var req struct{ Code, Password string }
 	decode(r, &req)
 	// binding (or rebinding) a second factor needs the password, like disabling it:
@@ -343,6 +375,7 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "密码错误")
 		return
 	}
+	failed = false
 	s.mu.Lock()
 	sec := s.totpPending
 	s.mu.Unlock()
@@ -367,15 +400,22 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
+	if !s.sensitiveOK(w, r) {
+		return
+	}
+	failed := true
+	defer func() { s.sensitiveDone(r, failed) }()
 	var req struct{ Password string }
 	decode(r, &req)
 	s.store.mu.RLock()
 	hash := s.store.D.Settings.AdminHash
 	s.store.mu.RUnlock()
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
+		time.Sleep(300 * time.Millisecond)
 		httpErr(w, 400, "密码错误")
 		return
 	}
+	failed = false
 	s.store.mu.Lock()
 	s.store.D.Settings.TOTPSecret, s.store.D.Settings.TOTPBackup, s.store.D.Settings.TOTPLastUse = "", nil, 0
 	s.store.mu.Unlock()
