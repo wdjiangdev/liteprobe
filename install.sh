@@ -230,8 +230,8 @@ After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
-${envs}
-ExecStart=$SERVER_DIR/liteprobe server --listen $LISTEN --data $SERVER_DIR/data --dist $SERVER_DIR/dist$tp
+${envs:+$envs
+}ExecStart=$SERVER_DIR/liteprobe server --listen $LISTEN --data $SERVER_DIR/data --dist $SERVER_DIR/dist$tp
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
