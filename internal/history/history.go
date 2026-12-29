@@ -276,7 +276,11 @@ func (st *Store) Query(key string, from, to int64) []Point {
 func (st *Store) Resize() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	for _, s := range st.M {
+	for k, s := range st.M {
+		if s == nil || s.Fine == nil || s.Coarse == nil {
+			delete(st.M, k) // never let a malformed entry panic the resize
+			continue
+		}
 		s.Fine = s.Fine.resize(FineSlots)
 		s.Coarse = s.Coarse.resize(CoarseSlots)
 	}
@@ -287,6 +291,9 @@ func (st *Store) Stats() (series int, bytes int64) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for _, s := range st.M {
+		if s == nil || s.Fine == nil || s.Coarse == nil {
+			continue
+		}
 		bytes += int64(len(s.Fine.Vals)+len(s.Coarse.Vals))*4 + 96
 	}
 	return len(st.M), bytes
@@ -324,6 +331,10 @@ func (st *Store) Tick(now int64) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for k, s := range st.M {
+		if s == nil || s.Fine == nil || s.Coarse == nil {
+			delete(st.M, k)
+			continue
+		}
 		s.Tick(now)
 		if now-s.lastSlot() > int64(CoarseStep*CoarseSlots) {
 			delete(st.M, k)
@@ -352,7 +363,25 @@ func (st *Store) Encode(w io.Writer) error {
 	return zw.Close()
 }
 
+// maxRingVals bounds a decoded ring: retention settings keep rings far
+// below this, so anything bigger is a crafted file, not real history.
+const maxRingVals = 1 << 20
+
+func validRing(r *Ring, step int64) bool {
+	return r != nil && r.Step == step && r.Head >= 0 &&
+		len(r.Vals) > 0 && len(r.Vals) <= maxRingVals
+}
+
+func validBucket(b bucket) bool {
+	return b.Count >= 0 && b.Slot >= 0 && !math.IsNaN(b.Sum) && !math.IsInf(b.Sum, 0)
+}
+
 // Decode reads data written by Encode/Save without touching any store.
+// The decoded map is validated entry by entry: a crafted history.gob with
+// nil series/rings, a zero step or an empty ring would otherwise panic on
+// Load (Resize) or on the first Put/Range, and since the file is already on
+// disk that panic repeats on every start — a crash loop. Rejecting it here
+// makes backup import refuse the file and startup fall back to empty.
 func Decode(r io.Reader) (map[string]*Series, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
@@ -362,7 +391,23 @@ func Decode(r io.Reader) (map[string]*Series, error) {
 	if err := gob.NewDecoder(zr).Decode(&m); err != nil {
 		return nil, err
 	}
+	if m == nil {
+		m = map[string]*Series{}
+	}
+	for k, s := range m {
+		if s == nil || !validRing(s.Fine, FineStep) || !validRing(s.Coarse, CoarseStep) ||
+			!validBucket(s.FB) || !validBucket(s.CB) {
+			return nil, &DecodeError{Key: k}
+		}
+	}
 	return m, nil
+}
+
+// DecodeError reports a structurally invalid series in a history file.
+type DecodeError struct{ Key string }
+
+func (e *DecodeError) Error() string {
+	return "history series " + e.Key + " is malformed"
 }
 
 // Replace swaps in a decoded series map (live restore).

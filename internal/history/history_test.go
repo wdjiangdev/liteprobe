@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bytes"
 	"math"
 	"path/filepath"
 	"testing"
@@ -149,5 +150,58 @@ func TestLateSamplesDoNotPolluteHistory(t *testing.T) {
 	s.Tick(base + 500)
 	if p := s.Fine.Range(base+240, base+240); len(p) != 1 || p[0].V != 7 {
 		t.Fatalf("gap not filled: %+v", p)
+	}
+}
+
+// A crafted history.gob (nil series/rings, zero step, empty ring, negative
+// head, non-finite bucket) must be rejected by Decode: it used to pass the
+// backup-import check, land on disk and panic on every startup (crash loop).
+func TestDecodeRejectsMalformed(t *testing.T) {
+	good := func() *Series {
+		s := NewSeries()
+		s.Add(1_700_000_040, 42)
+		s.Tick(1_700_000_200)
+		return s
+	}
+	cases := map[string]map[string]*Series{
+		"nil series":    {"x": nil},
+		"nil fine":      {"x": {Coarse: NewRing(CoarseStep, CoarseSlots)}},
+		"nil coarse":    {"x": {Fine: NewRing(FineStep, FineSlots)}},
+		"zero step":     {"x": {Fine: &Ring{Step: 0, Vals: []float32{1}}, Coarse: NewRing(CoarseStep, CoarseSlots)}},
+		"wrong step":    {"x": {Fine: NewRing(CoarseStep, FineSlots), Coarse: NewRing(CoarseStep, CoarseSlots)}},
+		"empty vals":    {"x": {Fine: &Ring{Step: FineStep}, Coarse: NewRing(CoarseStep, CoarseSlots)}},
+		"negative head": {"x": {Fine: &Ring{Step: FineStep, Head: -5, Vals: []float32{1}}, Coarse: NewRing(CoarseStep, CoarseSlots)}},
+		"inf bucket":    {"x": {Fine: NewRing(FineStep, FineSlots), Coarse: NewRing(CoarseStep, CoarseSlots), FB: bucket{Slot: 1, Sum: math.Inf(1), Count: 1}}},
+		"negative cnt":  {"x": {Fine: NewRing(FineStep, FineSlots), Coarse: NewRing(CoarseStep, CoarseSlots), CB: bucket{Slot: 1, Count: -1}}},
+	}
+	for name, m := range cases {
+		st := &Store{M: m}
+		var buf bytes.Buffer
+		if err := st.Encode(&buf); err != nil {
+			// gob itself refuses to encode a nil map element; a hand-crafted
+			// stream could still carry one, which Decode's check covers.
+			if name != "nil series" {
+				t.Fatalf("%s: encode: %v", name, err)
+			}
+		} else if _, err := Decode(bytes.NewReader(buf.Bytes())); err == nil {
+			t.Fatalf("%s: Decode accepted malformed history", name)
+		}
+		// Resize must not panic even if Decode is bypassed
+		st2 := NewStore()
+		st2.Replace(m)
+		st2.Resize() // defensive: must not panic even if Decode is bypassed
+	}
+	// normal data round-trips
+	st := &Store{M: map[string]*Series{"x": good()}}
+	var buf bytes.Buffer
+	if err := st.Encode(&buf); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Decode(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("valid history rejected: %v", err)
+	}
+	if m["x"] == nil || m["x"].Fine.Head == 0 {
+		t.Fatalf("round trip lost data: %+v", m["x"])
 	}
 }
