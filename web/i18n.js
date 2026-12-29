@@ -266,6 +266,8 @@ const I18N = {
     "延迟": "Latency",
     "节点不存在或已隐藏": "Node not found or hidden",
     "追踪中…": "Tracing…",
+    "追踪超时": "Trace timed out",
+    "请求超时": "Request timed out",
     "{0} · 方式 {1} {2} {3}": "{0} · method {1} {2} {3}",
     "· 完成": "· done",
     "· 进行中…": "· running…",
