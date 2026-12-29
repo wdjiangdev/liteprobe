@@ -40,7 +40,7 @@ func (s *Server) newSession(r *http.Request) string {
 	tok := RandHex(32)
 	now := time.Now().Unix()
 	ss := &Session{ID: sessionKey(tok), Created: now, LastSeen: now, Expires: now + int64(sessionTTL.Seconds()),
-		IP: clientIP(r), UA: clip(r.UserAgent(), 200)}
+		IP: s.clientIP(r), UA: clip(r.UserAgent(), 200)}
 	s.store.mu.Lock()
 	keep := s.store.D.Sessions[:0]
 	for _, x := range s.store.D.Sessions {
@@ -88,7 +88,7 @@ func (s *Server) isAdmin(r *http.Request) bool {
 	}
 	if now-last > 60 {
 		s.store.mu.Lock()
-		found.LastSeen, found.IP = now, clientIP(r)
+		found.LastSeen, found.IP = now, s.clientIP(r)
 		s.store.mu.Unlock()
 	}
 	return true
@@ -118,7 +118,7 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, v string, maxAge i
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if !s.loginAllowed(ip, false) {
 		s.audit(r, "login_fail", "尝试次数过多", false)
 		httpErr(w, 429, "尝试次数过多，请 10 分钟后再试")
@@ -378,7 +378,7 @@ func (s *Server) auditPath() string { return filepath.Join(s.opt.DataDir, "audit
 func (s *Server) audit(r *http.Request, action, detail string, ok bool) {
 	e := AuditEntry{Time: time.Now().Unix(), Action: action, Detail: clip(detail, 300), OK: ok}
 	if r != nil {
-		e.IP = clientIP(r)
+		e.IP = s.clientIP(r)
 	}
 	b, _ := json.Marshal(e)
 	auditMu.Lock()

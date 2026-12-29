@@ -51,7 +51,7 @@ check_bin() { chmod +x "$1"; "$1" version >/dev/null 2>&1; }
 
 MODE="${1:-}"; shift || true
 LISTEN="127.0.0.1:8090"; PASSWORD="${LP_ADMIN_PASSWORD:-}"; VERSION="$DEFAULT_VERSION"
-SERVER=""; TOKEN=""; NO_UPDATE=0; FROM=""; NAME=""
+SERVER=""; TOKEN=""; NO_UPDATE=0; FROM=""; NAME=""; TRUSTED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --listen) LISTEN="$2"; shift 2 ;;
@@ -61,6 +61,7 @@ while [ $# -gt 0 ]; do
     --server) SERVER="${2%/}"; shift 2 ;;
     --token) TOKEN="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;     # 注册时的节点名；也用于按名称认领「待接入」节点
+    --trusted-proxies) TRUSTED="$2"; shift 2 ;;   # 反代来源 IP/CIDR（逗号分隔），只信任它们传来的真实 IP 头
     --no-update) NO_UPDATE=1; shift ;;
     --from) FROM="$2"; shift 2 ;;   # github | server
     *) die "未知参数: $1" ;;
@@ -88,6 +89,12 @@ install_server() {
     if [ -z "$PASSWORD" ]; then PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"; gen=1; fi
     "$SERVER_DIR/liteprobe" passwd --data "$SERVER_DIR/data" --password "$PASSWORD" >/dev/null
   fi
+  # 升级时没传 --trusted-proxies 就沿用旧服务里的设置
+  if [ -z "$TRUSTED" ] && [ -f /etc/systemd/system/liteprobe.service ]; then
+    TRUSTED="$(sed -n 's/.*--trusted-proxies \([^ ]*\).*/\1/p' /etc/systemd/system/liteprobe.service | head -n1)"
+  fi
+  local tp=""
+  [ -n "$TRUSTED" ] && tp=" --trusted-proxies $TRUSTED"
   cat >/etc/systemd/system/liteprobe.service <<EOF
 [Unit]
 Description=LiteProbe server
@@ -95,7 +102,7 @@ After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
-ExecStart=$SERVER_DIR/liteprobe server --listen $LISTEN --data $SERVER_DIR/data --dist $SERVER_DIR/dist
+ExecStart=$SERVER_DIR/liteprobe server --listen $LISTEN --data $SERVER_DIR/data --dist $SERVER_DIR/dist$tp
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

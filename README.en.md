@@ -40,6 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/wdjiangdev/liteprobe/main/install.s
 - Listens on `127.0.0.1:8090` by default (change with `--listen 0.0.0.0:8090` or `--port 8090`), installs to `/opt/liteprobe`, systemd service `liteprobe`.
 - Without `--password` a random password is generated on first install and shown once.
 - `--listen` accepts several comma-separated addresses. For example, when cloudflared runs in Docker, `--listen 127.0.0.1:8090,172.17.0.1:8090` lets the container reach the panel over the docker0 bridge (not exposed to the internet); use `http://172.17.0.1:8090` as the tunnel service.
+- Real visitor IPs: `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For` are only read on connections from `--trusted-proxies` (default `127.0.0.1,::1`); every other peer is identified by its TCP address, so a forged header cannot dodge the login limit. When the proxy runs in Docker, list that container's IP (e.g. `--trusted-proxies 127.0.0.1,::1,172.17.0.2`, see `docker inspect`; a fixed container IP is best) rather than all of `172.17.0.0/16`. `upgrade-server` keeps the previous value when the flag is omitted.
 - Put it behind Nginx / Caddy / Cloudflare Tunnel with an https domain (the WebSocket path `/ws/agent` shares the web port, so Cloudflare Tunnel works as is), then fill in the public URL under **Admin → Settings**.
 - If GitHub is slow, set `LP_GITHUB_MIRROR=https://your-mirror-prefix/`.
 

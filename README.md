@@ -40,6 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/wdjiangdev/liteprobe/main/install.s
 - 默认监听 `127.0.0.1:8090`（`--listen 0.0.0.0:8090` 或 `--port 8090` 可改），安装到 `/opt/liteprobe`，systemd 服务名 `liteprobe`。
 - 不传 `--password` 时首次安装会随机生成并只显示一次。
 - `--listen` 支持逗号分隔多个地址。例如 cloudflared 跑在 Docker 里时，可用 `--listen 127.0.0.1:8090,172.17.0.1:8090` 让容器经 docker0 网桥访问（该地址不对公网开放），Tunnel 服务地址填 `http://172.17.0.1:8090`。
+- 真实访客 IP：只有来自 `--trusted-proxies`（默认 `127.0.0.1,::1`）的连接才会读取 `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For`，其他来源一律用 TCP 对端地址，防止伪造 IP 绕过登录限速。反代跑在 Docker 里时，填该容器的 IP（如 `--trusted-proxies 127.0.0.1,::1,172.17.0.2`，`docker inspect` 可查；建议给容器固定 IP），尽量不要信任整个 `172.17.0.0/16`。`upgrade-server` 不带此参数时沿用原设置。
 - 建议用 Nginx / Caddy / Cloudflare Tunnel 反代成 https 域名（WebSocket 路径 `/ws/agent` 与网页同端口，Cloudflare Tunnel 可直接用），然后在 **后台 → 设置** 填写「公开访问地址」。
 - GitHub 访问慢可设置 `LP_GITHUB_MIRROR=https://你的加速前缀/`。
 

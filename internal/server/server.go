@@ -6,6 +6,7 @@ import (
 	"context"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,6 +25,9 @@ type Options struct {
 	Version string
 	Web     fs.FS  // embedded web assets
 	Install []byte // install.sh
+	// TrustedProxies lists the peers (IPs / CIDRs, comma separated) whose
+	// forwarding headers are believed. Empty = DefaultTrustedProxies.
+	TrustedProxies string
 }
 
 type recentRing struct {
@@ -90,12 +94,22 @@ type Server struct {
 	restoreMu   sync.Mutex
 	totpPending string // secret being set up, not yet confirmed (guarded by mu)
 
+	trusted []*net.IPNet // peers allowed to set forwarding headers
+
 	loginMu    sync.Mutex
 	loginFails map[string][]time.Time
 }
 
 func New(opt Options) (*Server, error) {
 	if err := os.MkdirAll(opt.DataDir, 0700); err != nil {
+		return nil, err
+	}
+	tp := strings.TrimSpace(opt.TrustedProxies)
+	if tp == "" {
+		tp = DefaultTrustedProxies
+	}
+	trusted, err := ParseTrustedProxies(tp)
+	if err != nil {
 		return nil, err
 	}
 	st, err := LoadStore(filepath.Join(opt.DataDir, "data.json"))
@@ -105,6 +119,7 @@ func New(opt Options) (*Server, error) {
 	s := &Server{opt: opt, store: st, hist: history.NewStore(), alert: NewAlerter(),
 		rt: map[string]*nodeRT{}, svcRes: map[string]map[string]*taskRes{}, pingRes: map[string]map[string]*taskRes{},
 		traces: map[string]*traceEntry{}, svcNext: map[string]time.Time{}, loginFails: map[string][]time.Time{}}
+	s.trusted = trusted
 	s.started = time.Now()
 	if err := s.alert.LoadFiring(s.alertStatePath()); err != nil && !os.IsNotExist(err) {
 		log.Printf("alert state load: %v", err)

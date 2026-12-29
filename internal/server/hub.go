@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -58,17 +59,87 @@ func (c *agentConn) writer() {
 	}
 }
 
-func clientIP(r *http.Request) string {
-	for _, h := range []string{"CF-Connecting-IP", "X-Real-IP"} {
-		if v := r.Header.Get(h); v != "" {
-			return strings.TrimSpace(v)
+// DefaultTrustedProxies are the peers whose forwarding headers are believed
+// when no --trusted-proxies is given: a reverse proxy on the same host.
+const DefaultTrustedProxies = "127.0.0.1,::1"
+
+// ParseTrustedProxies parses a comma separated list of IPs and CIDRs.
+func ParseTrustedProxies(list string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for _, p := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		if !strings.Contains(p, "/") {
+			ip := net.ParseIP(p)
+			if ip == nil {
+				return nil, fmt.Errorf("trusted proxy %q is not an IP or CIDR", p)
+			}
+			bits := 128
+			if ip.To4() != nil {
+				ip, bits = ip.To4(), 32
+			}
+			out = append(out, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+			continue
+		}
+		_, n, err := net.ParseCIDR(p)
+		if err != nil {
+			return nil, fmt.Errorf("trusted proxy %q is not an IP or CIDR", p)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+func ipTrusted(ip net.IP, trusted []*net.IPNet) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	for _, n := range trusted {
+		if n.Contains(ip) {
+			return true
 		}
 	}
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		return strings.TrimSpace(strings.Split(v, ",")[0])
+	return false
+}
+
+// clientIP returns the visitor address. Forwarding headers (CF-Connecting-IP,
+// X-Real-IP, X-Forwarded-For) are only believed when the TCP peer is a trusted
+// proxy; anyone else could put any address in them.
+func (s *Server) clientIP(r *http.Request) string { return clientIPFrom(r, s.trusted) }
+
+func clientIPFrom(r *http.Request, trusted []*net.IPNet) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		h = r.RemoteAddr
 	}
-	h, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return h
+	peer := net.ParseIP(h)
+	if !ipTrusted(peer, trusted) {
+		if peer != nil {
+			return peer.String()
+		}
+		return h
+	}
+	for _, name := range []string{"CF-Connecting-IP", "X-Real-IP"} {
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(name))); ip != nil {
+			return ip.String()
+		}
+	}
+	// X-Forwarded-For: walk from the right, skipping our own proxies; the first
+	// address not in the trusted list is the client (left entries are forgeable).
+	if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
+		parts := strings.Split(strings.Join(xff, ","), ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			ip := net.ParseIP(strings.TrimSpace(parts[i]))
+			if ip == nil {
+				break
+			}
+			if !ipTrusted(ip, trusted) || i == 0 {
+				return ip.String()
+			}
+		}
+	}
+	return peer.String()
 }
 
 func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +160,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		ws.Close()
 		return
 	}
-	remote := clientIP(r)
+	remote := s.clientIP(r)
 	node, newToken := s.authAgent(hello, remote)
 	if node == nil {
 		b, _ := proto.Encode(proto.TypeError, "invalid token")

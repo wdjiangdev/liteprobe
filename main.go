@@ -34,7 +34,7 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `LiteProbe %s
 
 用法:
-  liteprobe server [--listen 127.0.0.1:8090] [--data ./data] [--dist DIR] [--password PASS]
+  liteprobe server [--listen 127.0.0.1:8090] [--data ./data] [--dist DIR] [--password PASS] [--trusted-proxies 127.0.0.1,::1]
   liteprobe agent  --server https://probe.example.com --token TOKEN [--name 名称] [--config FILE] [--proc /host/proc]
   liteprobe passwd --data ./data --password NEWPASS [--reset-2fa]
   liteprobe backup --data ./data -o FILE [--no-history]
@@ -57,11 +57,12 @@ func main() {
 		data := fs.String("data", env("LP_DATA", "./data"), "data directory")
 		dist := fs.String("dist", env("LP_DIST", ""), "directory with agent binaries (liteprobe-linux-amd64/arm64); default <data>/../dist")
 		pass := fs.String("password", os.Getenv("LP_ADMIN_PASSWORD"), "set admin password (first run / reset)")
+		trusted := fs.String("trusted-proxies", env("LP_TRUSTED_PROXIES", server.DefaultTrustedProxies), "reverse proxies (IPs/CIDRs, comma separated) whose CF-Connecting-IP / X-Real-IP / X-Forwarded-For headers are trusted")
 		fs.Parse(os.Args[2:])
 		if *dist == "" {
 			*dist = filepath.Join(filepath.Dir(filepath.Clean(*data)), "dist")
 		}
-		s, err := server.New(server.Options{Listen: *listen, DataDir: *data, DistDir: *dist, Version: version, Web: assets, Install: mustRead("install.sh")})
+		s, err := server.New(server.Options{Listen: *listen, DataDir: *data, DistDir: *dist, Version: version, Web: assets, Install: mustRead("install.sh"), TrustedProxies: *trusted})
 		if err != nil {
 			log.Fatal(err)
 		}
