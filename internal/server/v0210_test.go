@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"testing/fstest"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/wdjiangdev/liteprobe/internal/proto"
