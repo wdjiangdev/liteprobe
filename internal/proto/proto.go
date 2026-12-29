@@ -12,8 +12,10 @@ const (
 	TypeTaskResult = "taskres"  // []TaskResult (service checks / ping tasks)
 	TypeTraceRes   = "traceres" // TraceResult
 	TypeInfo       = "info"     // Hello without token: host info / public IP changed
+	TypePing       = "ping"     // app-level heartbeat, agent -> server (see Welcome.Heartbeat)
 	// server -> agent
 	TypeWelcome = "welcome" // Welcome, reply to hello
+	TypePong    = "pong"    // app-level heartbeat reply, server -> agent
 	TypeConfig  = "config"  // AgentConfig, pushed on change (live apply)
 	TypeTrace   = "trace"   // TraceRequest
 	TypeUpdate  = "update"  // UpdateInfo, self-update instruction
@@ -59,6 +61,10 @@ type Welcome struct {
 	NodeID    string `json:"node_id"`
 	NodeToken string `json:"node_token,omitempty"`
 	Name      string `json:"name"`
+	// Heartbeat marks a server that answers TypePing with TypePong. The
+	// agent only enforces its app-level heartbeat timeout when set, so a
+	// new agent against an old server is never falsely disconnected.
+	Heartbeat bool `json:"heartbeat,omitempty"`
 }
 
 // Target is one latency probe target.

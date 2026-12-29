@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -121,6 +122,64 @@ func pingHandler(conn *websocket.Conn, timeout time.Duration) func(string) error
 	return func(appData string) error {
 		conn.SetReadDeadline(time.Now().Add(timeout))
 		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(10*time.Second))
+	}
+}
+
+// App-level heartbeat: the agent pings every heartbeatInterval and, once
+// the server has advertised support (Welcome.Heartbeat), treats
+// heartbeatTimeout without any server data message as a half-open
+// connection and reconnects. A WebSocket ping frame does not count as
+// proof of life — an intermediary (e.g. a tunnel edge) can keep sending
+// those after the server is gone, which is exactly how a session once
+// stayed ESTAB with a growing send queue and never self-healed. Against
+// an old server without the capability mark the timeout is not enforced
+// and the session falls back to the plain read deadline.
+const (
+	heartbeatInterval = 20 * time.Second
+	heartbeatTimeout  = 60 * time.Second
+)
+
+type heartbeat struct {
+	lastMsg atomic.Int64 // UnixNano of the last server data message
+	enabled atomic.Bool  // server advertised Welcome.Heartbeat
+}
+
+func (h *heartbeat) seen() { h.lastMsg.Store(time.Now().UnixNano()) }
+
+func (h *heartbeat) stale(timeout time.Duration) bool {
+	return h.enabled.Load() && time.Since(time.Unix(0, h.lastMsg.Load())) > timeout
+}
+
+// heartbeatLoop sends app-level pings on conn and closes conn when the
+// server has been silent past timeout (or a ping write fails), so the
+// session read loop errors out and the caller reconnects with backoff.
+func (a *Agent) heartbeatLoop(ctx context.Context, conn *websocket.Conn, interval, timeout time.Duration, hb *heartbeat) {
+	check := interval / 4
+	if check <= 0 {
+		check = interval
+	}
+	tk := time.NewTicker(check)
+	defer tk.Stop()
+	lastPing := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tk.C:
+			if hb.stale(timeout) {
+				log.Printf("heartbeat timeout: no server message for %s, reconnecting",
+					time.Since(time.Unix(0, hb.lastMsg.Load())).Round(time.Second))
+				conn.Close()
+				return
+			}
+			if now.Sub(lastPing) >= interval {
+				lastPing = now
+				if err := a.sendOn(conn, proto.TypePing, nil); err != nil {
+					conn.Close()
+					return
+				}
+			}
+		}
 	}
 }
 
@@ -277,6 +336,9 @@ func (a *Agent) session(ctx context.Context) error {
 	defer cancel()
 	go func() { <-sctx.Done(); conn.Close() }()
 	go a.reportLoop(sctx, conn)
+	hb := &heartbeat{}
+	hb.seen()
+	go a.heartbeatLoop(sctx, conn, heartbeatInterval, heartbeatTimeout, hb)
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(agentReadTimeout))
@@ -284,6 +346,7 @@ func (a *Agent) session(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		hb.seen() // any server data message is proof of life; WS pings are not
 		var env proto.Envelope
 		if json.Unmarshal(msg, &env) != nil {
 			continue
@@ -297,6 +360,9 @@ func (a *Agent) session(ctx context.Context) error {
 			var w proto.Welcome
 			json.Unmarshal(env.D, &w)
 			log.Printf("connected as node %q (%s)", w.Name, w.NodeID)
+			if w.Heartbeat {
+				hb.enabled.Store(true)
+			}
 			CommitUpdate() // a self-update on trial reached the server
 			if w.NodeToken != "" && w.NodeToken != a.opt.Token {
 				a.opt.Token = w.NodeToken

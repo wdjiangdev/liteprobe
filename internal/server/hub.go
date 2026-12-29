@@ -197,7 +197,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	}
 	// queue welcome + config before the connection becomes visible to
 	// pushConfigAll, so the welcome is always the first message
-	c.push(proto.TypeWelcome, proto.Welcome{NodeID: node.ID, NodeToken: newToken, Name: name})
+	c.push(proto.TypeWelcome, proto.Welcome{NodeID: node.ID, NodeToken: newToken, Name: name, Heartbeat: true})
 	c.push(proto.TypeConfig, s.agentConfig(node.ID))
 
 	s.mu.Lock()
@@ -246,6 +246,8 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch env.T {
+		case proto.TypePing: // app-level heartbeat: prove the server is alive
+			c.push(proto.TypePong, nil)
 		case proto.TypeReport:
 			var rep proto.Report
 			if json.Unmarshal(env.D, &rep) == nil {
