@@ -1,5 +1,18 @@
 # 更新日志
 
+## v0.2.11 - 2026-12-29
+
+English: Safer installs and upgrades (SHA256SUMS verification, https-only mirrors, upgrade-server keeps settings with backup, health check and auto rollback), agent self-update with automatic rollback, no Docker `latest` for prereleases, configurable best-lines loss threshold, and an English home-card layout fix.
+
+- **安全：安装脚本校验 SHA256**。`install.sh` 的所有下载（服务端、双架构 Agent 分发包、Agent 安装）都按 release 的 `SHA256SUMS` 校验，缺失或不匹配即中止（fail closed），并检查二进制版本号与所选版本一致；`latest` 先解析成具体标签再下载，避免中途发版导致不一致。`LP_GITHUB_MIRROR` 必须是 https；从面板下载 Agent 时面板地址也须是 https，并按面板新增的 `/download/SHA256SUMS` 校验；确需 http 可加 `--allow-http`（或 `LP_ALLOW_HTTP=1`）
+- **升级：upgrade-server 沿用现有设置并可回滚**。未传的 `--listen`、`--trusted-proxies` 及服务单元里的 `Environment=` 都沿用当前 systemd 单元（之前不传 `--listen` 会被改回 `127.0.0.1:8090`）；面板下发的脚本不再锁定面板版本，`upgrade-server` 不带 `--version` 即升到最新。升级前自动备份 data（不含 data/backups）、二进制、dist、服务单元到 `/opt/liteprobe/upgrade-backups/<时间>/`（保留最近 5 次）；启动后做健康检查（服务 active 且返回新版本号），失败自动回滚并恢复运行
+- 修复：面板下发的 `install.sh` 里版本占位符被一并替换，导致「是否具体版本」判断失效、Agent 实际总是装 latest
+- **Agent 自更新更安全**：同一时间只允许一次更新（进程内互斥 + 文件锁），新二进制落盘 fsync、先运行 `version` 校验版本号再替换，旧版保留为 `liteprobe.prev`；新版本启动后进入试运行，120 秒内（`LP_UPDATE_TRIAL` 可调）没连上面板或试运行期间重启超过 3 次（崩溃循环），自动换回旧版并记录失败版本，6 小时内不再重试该构建。本次从 v0.2.10 升级仍由旧版更新逻辑完成，此后的升级才有自动回滚
+- CI：只有正式版标签（不含 `-`）的推送才更新 Docker `latest`；手动触发和预发布标签（如 `v0.3.0-rc1`）只推自身版本标签，Release 标记为预发布
+- **仪表盘三网最优线路**：丢包阈值改为后台设置（设置 → 仪表盘，默认 10%，卡片副标题显示当前阈值）；每个网络固定列出最多 5 台，先按延迟列丢包低于阈值的节点，不足 5 台时用其余在线节点按丢包（再按延迟，超时排最后）补齐，并标记「超阈值」；不测三网的节点仍不参与
+- 修复：英文界面首页卡片「Period traffic」「Total (since boot)」标签与数字重叠；标签列按内容宽度，英文「Total / since boot」分两行（中文不变）
+- Service Worker 缓存升至 v16；新增测试：面板 SHA256SUMS、安装脚本占位符、Agent 更新（校验/版本检查/锁/试运行回滚/确认/过期标记）、最优线路阈值与补齐、阈值设置
+
 ## v0.2.10 - 2026-12-29
 
 English: Security fixes (trusted proxies for real client IPs, registration-token hardening, atomic login limit, data validation, open redirect and stored XSS fixes) and a per-node "Skip carrier latency" switch.
