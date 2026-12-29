@@ -34,9 +34,13 @@ case "$(uname -m)" in
   *) die "不支持的架构: $(uname -m)" ;;
 esac
 
-fetch() { # url dest
-  if command -v curl >/dev/null; then curl -fsSL --proto '=https,http' --connect-timeout 10 --max-time 180 --retry 2 -o "$2" "$1"
-  elif command -v wget >/dev/null; then wget -q -T 15 -t 2 -O "$2" "$1"
+fetch() { # url dest —— 默认只走 https（含重定向），防降级到 http 被中间人替换
+  if command -v curl >/dev/null; then
+    if [ "$ALLOW_HTTP" = "1" ]; then curl -fsSL --proto '=https,http' --proto-redir '=https,http' --connect-timeout 10 --max-time 180 --retry 2 -o "$2" "$1"
+    else curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 --retry 2 -o "$2" "$1"; fi
+  elif command -v wget >/dev/null; then
+    if [ "$ALLOW_HTTP" = "1" ]; then wget -q -T 15 -t 2 -O "$2" "$1"
+    else wget -q --https-only -T 15 -t 2 -O "$2" "$1"; fi
   else die "需要 curl 或 wget"; fi
 }
 
@@ -59,7 +63,7 @@ resolve_version() {
   is_concrete "$1" && { echo "$1"; return; }
   local u=""
   if command -v curl >/dev/null; then
-    u="$(curl -fsSIL -o /dev/null -w '%{url_effective}' --connect-timeout 10 --max-time 30 "${GH_MIRROR}https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+    u="$(curl -fsSIL -o /dev/null -w '%{url_effective}' --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 "${GH_MIRROR}https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
   fi
   case "$u" in */releases/tag/v[0-9]*) echo "${u##*/tag/}" ;; *) echo latest ;; esac
 }
@@ -122,6 +126,12 @@ if [ -z "$VERSION" ]; then
   if [ "$MODE" = "upgrade-server" ]; then VERSION=latest; else VERSION="$DEFAULT_VERSION"; fi
 fi
 case "$MODE" in server|upgrade-server|agent) require_https "$GH_MIRROR" "LP_GITHUB_MIRROR" ;; esac
+# 参数会拼进 systemd unit（ExecStart/Environment）：拒绝空白、引号、%（specifier）、$、反引号、分号等注入字符
+bad_unit_value() { case "$1" in *[!A-Za-z0-9._:/,@+=-]*) return 0 ;; *) return 1 ;; esac; }
+for v in "$LISTEN" "$TRUSTED" "$SERVER" "$TOKEN" "$VERSION" "$SERVER_DIR" "$AGENT_DIR" "$UNIT_DIR"; do
+  [ -z "$v" ] || ! bad_unit_value "$v" || die "参数含不允许的字符（空白/引号/%/\$ 等）: $v"
+done
+case "$VERSION" in ""|latest|dev|v[0-9]*.[0-9]*.[0-9]*|[0-9]*.[0-9]*.[0-9]*) ;; *) die "--version 格式不对: $VERSION" ;; esac
 UNIT="$UNIT_DIR/liteprobe.service"
 LP_TMP=""
 trap 'if [ -n "$LP_TMP" ]; then rm -rf "$LP_TMP"; fi' EXIT

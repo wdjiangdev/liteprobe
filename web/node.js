@@ -208,20 +208,24 @@ async function loadHist() {
   loadPings();
 }
 
+let lastPingLoad = 0;
 async function loadPings() {
   const tasks = (state.pings || []).filter(p => p.results.some(r => r.node_id === id));
   $('#pingSection').hidden = !tasks.length;
   if (!tasks.length) return;
+  // live 模式每 2 秒轮询状态，延迟任务图 30 秒刷一次足够，别串行 N 请求打满
+  if (range === 'live' && Date.now() - lastPingLoad < 30000) return;
+  lastPingLoad = Date.now();
   $('#pingCharts').innerHTML = tasks.map((t, i) => `<div class="card chartc"><div class="chh"><h3>${esc(t.name)}</h3><span class="chv muted">→ ${esc(t.target || '')}</span></div><canvas class="chart" id="p${i}"></canvas></div>`).join('');
   const rg = range === 'live' ? '1h' : range;
-  for (const [i, t] of tasks.entries()) {
+  await Promise.all(tasks.map(async (t, i) => {
     try {
       const h = await api(`/api/ping_history?task=${encodeURIComponent(t.id)}&range=${rg}`);
       const loss = h.series[id + ':loss'] || [], marks = [];
       loss.forEach((v, j) => { if (v > 0) marks.push({ i: j, s: 0, w: v / 50 }); });
       drawChart($('#p' + i), h.times, [{ name: $t('延迟'), color: '#14b8a6', area: true, vals: h.series[id + ':ms'] || [] }], { fmt: v => Math.round(v) + 'ms', marks });
     } catch (e) { }
-  }
+  }));
 }
 
 async function loadState(first) {
@@ -250,8 +254,15 @@ async function setupTrace() {
     $('#traceOut').innerHTML = ('<span class="muted">' + $t('追踪中…') + '</span>');
     try {
       const { id: tid } = await api('/api/admin/trace', { node: id, target });
+      let tries = 0, fails = 0;
       const tick = async () => {
-        const r = await api('/api/admin/trace?id=' + tid);
+        if (++tries > 80) { $('#traceOut').innerHTML = `<span class="bad">${$t('追踪超时')}</span>`; return; }
+        let r;
+        try { r = await api('/api/admin/trace?id=' + tid); fails = 0; }
+        catch (e) {
+          if (++fails >= 5) { $('#traceOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; return; }
+          setTimeout(tick, 1500); return;
+        }
         $('#traceOut').innerHTML = `<div class="muted">${$t('{0} · 方式 {1} {2} {3}', [esc(r.target), esc(r.method || '-'), r.done ? $t('· 完成') : $t('· 进行中…'), r.err ? '<span class="bad">' + esc(r.err) + '</span>' : ''])}</div>
           <div class="tablewrap"><table><thead><tr><th>${$t('跳')}</th><th>${$t('地址')}</th><th class="num">${$t('延迟')}</th></tr></thead><tbody>
           ${(r.hops || []).map(h => `<tr><td class="num">${h.ttl}</td><td class="mono">${esc(h.addr)}</td><td class="num">${h.addr === '*' ? '-' : h.ms.toFixed(1) + 'ms'}</td></tr>`).join('')}</tbody></table></div>

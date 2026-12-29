@@ -150,7 +150,13 @@ function expireInfo(n) {
 
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-LP': '1' }, body: JSON.stringify(body) };
-  const r = await fetch(path, { credentials: 'same-origin', ...opt });
+  // 15s 超时：连接半开时轮询不能永久停摆、拿旧数据冒充实时
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  let r;
+  try { r = await fetch(path, { credentials: 'same-origin', signal: ctl.signal, ...opt }); }
+  catch (e) { throw new Error(e.name === 'AbortError' ? $t('请求超时') : e.message); }
+  finally { clearTimeout(timer); }
   let j = null; try { j = await r.json(); } catch (e) { }
   // private site: public pages send visitors without a session or share link to the login page
   if (r.status === 401 && !location.pathname.startsWith('/admin') && !path.startsWith('/api/admin') && path !== '/api/login') {

@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.2.23 - 2026-12-29
+
+English: Third batch of the v0.2.16 code review, part 3 (install script + frontend): install.sh downloads are https-only including redirects (unless --allow-http), and parameters interpolated into systemd units are validated against injection characters; frontend API calls time out after 15s instead of stalling forever on a half-open connection, traceroute polling is capped with error handling, and the node page live view throttles ping-task chart reloads and fetches them in parallel. SHA256SUMS remains same-origin unsigned: signing needs a key setup; https-only transport plus checksum verification is the current mitigation.
+
+- **install.sh 下载防降级**（审查中危）：curl/wget 默认只走 https 且重定向不许降到 http（--allow-http 才放行），中间人无法把下载重定向到 http 替换二进制
+- **install.sh 参数注入校验**（审查中危）：拼进 systemd unit 的参数（--listen/--trusted-proxies/--server/--token/--version 与目录环境变量）拒绝空白、引号、%、$、反引号、分号等字符，--version 须为合法版本号
+- **SHA256SUMS 同源未签名未改**（审查中危）：签名需要先建密钥体系与发布流程，现靠 https-only 传输 + SHA256 校验兜底；残余风险是 GitHub 账号/仓库被攻陷时校验和与二进制可被一并替换
+- **前端请求超时**（审查中危）：API 请求 15 秒超时，连接半开时轮询不再永久停摆、旧数据不再冒充实时
+- **路由追踪轮询有上限**（审查中危）：最多轮询约 2 分钟，连续失败 5 次报错停止，不再无限轮询无提示
+- **节点页 live 减负**（审查中危）：延迟任务图 live 模式 30 秒刷一次（原每 2 秒全量重建+串行 N 请求），且改为并行拉取；Service Worker 缓存 v26
+
 ## v0.2.22 - 2026-12-29
 
 English: Third batch of the v0.2.16 code review, part 2 (server/agent robustness): agent WebSocket connections are capped and per-connection report/result/heartbeat rates limited; known-token auth no longer takes the global write lock; LastSeen only moves on reports so crash-looping agents still trigger offline alerts, and a stale report from a previous session no longer reads as online; password-verifying admin ops (change password, enable/disable TOTP) are rate-limited per IP; alert delivery retries instead of losing events on transient channel failure; agent Collector is mutex-guarded across overlapping sessions, all sends are connection-identity-checked, traceroutes are concurrency-capped, ICMP replies must come from the target (and carry our id on raw sockets), and self-update refuses non-newer versions. Self-update signature verification is not added: it needs a signing-key setup; the existing SHA-256 + trial/rollback remains, and the downgrade guard closes the loop-install path.
