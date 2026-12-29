@@ -58,7 +58,7 @@ curl -fsSL https://probe.example.com/install.sh | bash -s -- agent --server http
 - 安装命令无交互、无 TTY 也能跑（适合其他面板的批量远程执行或 SSH 批量下发），结束时打印 `LiteProbe Agent 安装成功：node "名称" (id)` 或明确的失败原因。
 - Agent 二进制优先从 GitHub Releases 下载，失败时从面板自身 `/download/agent-linux-{amd64,arm64}` 下载（`--from server` 可强制从面板下载）。
 - 安装到 `/opt/liteprobe-agent`，服务名 `liteprobe-agent`，同一台机器可同时运行服务端和 Agent，也可与其他探针 Agent 共存。
-- `--no-update` 禁止自更新。卸载：`curl -fsSL https://probe.example.com/install.sh | bash -s -- uninstall-agent`。
+- 自更新：新二进制校验 SHA256、能正常输出版本号后才替换，旧版保留为 `liteprobe.prev`；新版本 120 秒内（`LP_UPDATE_TRIAL` 可调）没连上面板或反复崩溃会自动回滚并暂停该版本 6 小时。`--no-update` 禁止自更新。卸载：`curl -fsSL https://probe.example.com/install.sh | bash -s -- uninstall-agent`。
 
 ### Docker
 

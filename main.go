@@ -96,6 +96,7 @@ func main() {
 		insecure := fs.Bool("insecure", false, "skip TLS verification")
 		name := fs.String("name", env("LP_NAME", ""), "node name when registering with a registration token (also claims a pending imported node with this exact name)")
 		fs.Parse(os.Args[2:])
+		agent.Bootstrap(version) // finish or roll back a self-update on trial
 		a := agent.New(agent.Options{Server: *srv, Token: *tok, ConfigPath: *cfg, Proc: *proc, Root: *root, Version: version, NoUpdate: *noUp, Insecure: *insecure, Name: *name})
 		if err := a.Run(ctx); err != nil {
 			log.Fatal(err)

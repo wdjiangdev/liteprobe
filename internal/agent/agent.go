@@ -4,8 +4,6 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -214,6 +212,7 @@ func (a *Agent) session(ctx context.Context) error {
 			var w proto.Welcome
 			json.Unmarshal(env.D, &w)
 			log.Printf("connected as node %q (%s)", w.Name, w.NodeID)
+			CommitUpdate() // a self-update on trial reached the server
 			if w.NodeToken != "" && w.NodeToken != a.opt.Token {
 				a.opt.Token = w.NodeToken
 				a.persistToken()
@@ -439,51 +438,4 @@ func publicIP(network, u string) string {
 		return ""
 	}
 	return ip.String()
-}
-
-// selfUpdate downloads the new binary from the server, verifies its
-// SHA-256, atomically replaces the running executable and exits so that
-// systemd / Docker restarts it.
-func (a *Agent) selfUpdate(up proto.UpdateInfo) {
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	u := strings.TrimRight(a.opt.Server, "/") + up.URL
-	log.Printf("self-update to %s from %s", up.Version, u)
-	cl := &http.Client{Timeout: 5 * time.Minute}
-	if a.opt.Insecure {
-		cl.Transport = &http.Transport{TLSClientConfig: insecureTLS()}
-	}
-	resp, err := cl.Get(u)
-	if err != nil {
-		log.Printf("update: %v", err)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		log.Printf("update: HTTP %d", resp.StatusCode)
-		return
-	}
-	tmp := exe + ".new"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-	if err != nil {
-		log.Printf("update: %v", err)
-		return
-	}
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 100<<20))
-	f.Close()
-	if err != nil || hex.EncodeToString(h.Sum(nil)) != up.SHA256 {
-		os.Remove(tmp)
-		log.Printf("update: checksum mismatch or download error (%v)", err)
-		return
-	}
-	if err := os.Rename(tmp, exe); err != nil {
-		os.Remove(tmp)
-		log.Printf("update: %v", err)
-		return
-	}
-	log.Printf("updated to %s, restarting", up.Version)
-	os.Exit(0)
 }

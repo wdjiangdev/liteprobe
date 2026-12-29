@@ -58,7 +58,7 @@ curl -fsSL https://probe.example.com/install.sh | bash -s -- agent --server http
 - The command needs no TTY or interaction (fine for other panels' bulk exec or SSH loops) and ends with `LiteProbe Agent 安装成功：node "NAME" (id)` or a clear failure reason.
 - The agent binary comes from GitHub Releases first and falls back to the panel's own `/download/agent-linux-{amd64,arm64}` (`--from server` forces the panel).
 - Installs to `/opt/liteprobe-agent`, service `liteprobe-agent`; it can run next to the server and next to other monitoring agents.
-- `--no-update` disables self-update. Uninstall: `curl -fsSL https://probe.example.com/install.sh | bash -s -- uninstall-agent`.
+- Self-update: the new binary replaces the old one only after its SHA-256 matches and it reports the expected version; the old binary is kept as `liteprobe.prev`. If the new version cannot reach the panel within 120 s (`LP_UPDATE_TRIAL`) or keeps crashing, the agent rolls back and skips that build for 6 hours. `--no-update` disables self-update. Uninstall: `curl -fsSL https://probe.example.com/install.sh | bash -s -- uninstall-agent`.
 
 ### Docker
 
