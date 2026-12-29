@@ -27,6 +27,11 @@ type dnsEntry struct {
 
 var dnsCache sync.Map
 
+// dnsStaleGrace is how long past its expiry a cached answer may still be used
+// while lookups fail; after that the host is reported as unresolvable instead
+// of probing an address that may no longer belong to it.
+var dnsStaleGrace = 30 * time.Minute
+
 // resolve caches lookups for 5 minutes so that probes measure the network
 // round trip, not resolver latency.
 func resolve(host string) (string, error) {
@@ -40,8 +45,11 @@ func resolve(host string) (string, error) {
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil || len(ips) == 0 {
-		if v, ok := dnsCache.Load(host); ok { // keep using a stale answer
-			return v.(dnsEntry).ip, nil
+		if v, ok := dnsCache.Load(host); ok { // a stale answer, for a while only
+			if time.Now().Before(v.(dnsEntry).exp.Add(dnsStaleGrace)) {
+				return v.(dnsEntry).ip, nil
+			}
+			dnsCache.Delete(host)
 		}
 		if err == nil {
 			err = errors.New("no address")
