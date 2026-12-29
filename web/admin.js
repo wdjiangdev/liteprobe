@@ -822,16 +822,18 @@ function auditDetailText(d) {
   if (m) return $t('过去一小时另有 {0} 次失败登录超出记录上限，未逐条记录', [m[1]]);
   m = d.match(/^(.*)（另有 (\d+) 次已合并）$/);
   if (m) return (AUDIT_DETAILS[m[1]] || m[1]) + $t('（另有 {0} 次已合并）', [m[2]]);
+  m = d.match(/^清除了操作日志（(\d+) 条）$/);
+  if (m) return $t('清除了操作日志（{0} 条）', [m[1]]);
   return AUDIT_DETAILS[d] || d;
 }
 const AUDIT_ACTIONS = { login: $t('登录'), login_fail: $t('登录失败'), logout: $t('退出'), password: $t('修改密码'), settings: $t('修改设置'), node_save: $t('保存节点'), node_delete: $t('删除节点'), node_batch: $t('批量操作'),
   group_save: $t('保存分组'), group_delete: $t('删除分组'), service_save: $t('保存服务监控'), service_delete: $t('删除服务监控'), ping_save: $t('保存延迟任务'), ping_delete: $t('删除延迟任务'), alert_test: $t('测试通知'),
   backup_restore: $t('导入备份'), backup_local: $t('本地备份'), komari_import: $t('komari 导入（旧版）'), session_revoke: $t('撤销会话'), totp_enable: $t('开启两步验证'), totp_disable: $t('关闭两步验证'),
-  share_create: $t('创建分享链接'), share_delete: $t('撤销分享链接'), data_cleanup: $t('清理数据'), auto_renew: $t('自动续费') };
+  share_create: $t('创建分享链接'), share_delete: $t('撤销分享链接'), data_cleanup: $t('清理数据'), audit_clear: $t('清除操作日志'), auto_renew: $t('自动续费') };
 const AUDIT_GROUPS = [['', $t('全部')], ['login', $t('登录')], ['settings', $t('设置')], ['node', $t('节点')], ['backup', $t('备份')], ['totp', $t('两步验证')], ['session', $t('会话')], ['share', $t('分享')], ['auto_renew', $t('自动续费')]];
 let AUD = { list: [], page: 0 };
 async function audit() {
-  $('#pane').innerHTML = pageHead($t('操作日志'), $t('登录、设置与节点改动、导入与备份、批量操作等，保留 90 天。')) +
+  $('#pane').innerHTML = pageHead($t('操作日志'), $t('登录、设置与节点改动、导入与备份、批量操作等，保留 90 天。'), ['auClear', $t('清除')]) +
     `<div class="filters card"><select id="auAct" aria-label="${$t('类型')}">${AUDIT_GROUPS.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
       <select id="auDays" aria-label="${$t('时间范围')}"><option value="1">${$t('24 小时')}</option><option value="7">${$t('7 天')}</option><option value="30" selected>${$t('30 天')}</option><option value="90">${$t('90 天')}</option></select>
       <input id="auQ" type="search" placeholder="${$t('搜索 IP / 内容')}" aria-label="${$t('搜索')}"><button class="btn" id="auGo">${$t('查询')}</button></div><div id="auList"></div>`;
@@ -839,6 +841,12 @@ async function audit() {
     try { const r = await api(`/api/admin/audit?action=${encodeURIComponent($('#auAct').value)}&days=${$('#auDays').value}&q=${encodeURIComponent($('#auQ').value.trim())}`); AUD = { list: r.entries || [], page: 0 }; renderAudit(); }
     catch (e) { $('#auList').innerHTML = `<div class="card bad">${esc(e.message)}</div>`; }
   };
+  $('#auClear').onclick = () => dialog($t('清除操作日志'), `<div class="form"><div class="fld wide"><label>${$t('清除范围')}</label><select name="days"><option value="90">${$t('90 天前的记录')}</option><option value="30">${$t('30 天前的记录')}</option><option value="7">${$t('7 天前的记录')}</option><option value="0">${$t('全部记录')}</option></select></div></div>
+    <p class="muted">${$t('清除后无法恢复；清除操作本身会记入一条新日志。')}</p>`, async root => {
+    const days = +$('[name=days]', root).value;
+    if (!days && !confirm($t('确定清除全部操作日志？'))) return false;
+    try { const r = await api('/api/admin/audit/clear', { days }); toast($t('已清除 {0} 条', [r.removed])); go(); } catch (e) { toast($t('失败：') + e.message); return false; }
+  }, $t('清除'));
   $('#auGo').onclick = go; $('#auAct').onchange = go; $('#auDays').onchange = go;
   $('#auQ').onkeydown = e => { if (e.key === 'Enter') go(); };
   go();

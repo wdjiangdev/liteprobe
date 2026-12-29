@@ -78,6 +78,7 @@ func (s *Server) routes() http.Handler {
 	a("POST /api/admin/totp/enable", s.handleTOTPEnable)
 	a("POST /api/admin/totp/disable", s.handleTOTPDisable)
 	a("GET /api/admin/audit", s.handleAudit)
+	a("POST /api/admin/audit/clear", s.handleAuditClear)
 	a("POST /api/admin/share", s.handleShareCreate)
 	a("POST /api/admin/share/delete", s.handleShareDelete)
 	a("GET /api/admin/dashboard", s.handleDashboard)

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -453,12 +454,17 @@ func (s *Server) readAudit(action, q string, since int64, limit int) []AuditEntr
 
 // pruneAudit drops entries older than auditKeepDays.
 func (s *Server) pruneAudit(now time.Time) {
-	cut := now.Add(-auditKeepDays * 24 * time.Hour).Unix()
+	s.dropAuditBefore(now.Add(-auditKeepDays * 24 * time.Hour).Unix())
+}
+
+// dropAuditBefore removes entries older than cut (unix seconds; a cut in the
+// future removes everything) and returns how many were removed.
+func (s *Server) dropAuditBefore(cut int64) int {
 	auditMu.Lock()
 	defer auditMu.Unlock()
 	f, err := os.Open(s.auditPath())
 	if err != nil {
-		return
+		return 0
 	}
 	var keep bytes.Buffer
 	dropped := 0
@@ -480,6 +486,26 @@ func (s *Server) pruneAudit(now time.Time) {
 			os.Rename(tmp, s.auditPath())
 		}
 	}
+	return dropped
+}
+
+// handleAuditClear removes all entries ({"days":0}) or those older than 7, 30
+// or 90 days, then records the clearing itself as a new entry.
+func (s *Server) handleAuditClear(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Days int `json:"days"`
+	}
+	if err := decode(r, &req); err != nil || (req.Days != 0 && req.Days != 7 && req.Days != 30 && req.Days != 90) {
+		httpErr(w, 400, "参数错误")
+		return
+	}
+	cut := time.Now().Add(time.Hour).Unix()
+	if req.Days > 0 {
+		cut = time.Now().Add(-time.Duration(req.Days) * 24 * time.Hour).Unix()
+	}
+	n := s.dropAuditBefore(cut)
+	s.audit(r, "audit_clear", fmt.Sprintf("清除了操作日志（%d 条）", n), true)
+	writeJSON(w, map[string]any{"ok": true, "removed": n})
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
