@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"math"
@@ -87,40 +89,57 @@ func (s *Server) routes() http.Handler {
 	sub, _ := fs.Sub(s.opt.Web, "web")
 	files := http.FileServer(http.FS(sub))
 	ver := s.opt.Version
+	s.assets = assetHashes(sub)
 	m.HandleFunc("GET /{$}", s.servePublic(sub, "index.html"))
 	m.HandleFunc("GET /index.html", s.servePublic(sub, "index.html"))
 	m.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { s.serveAdminPage(w, r, sub, ver) })
 	m.HandleFunc("GET /manifest.json", s.handleManifest)
 	m.HandleFunc("GET /node", s.servePublic(sub, "node.html"))
-	m.Handle("GET /", staticCache(files))
+	m.Handle("GET /", s.staticCache(files))
 	return secHeaders(m)
 }
 
-var assetRef = regexp.MustCompile(`((?:src|href)="/[A-Za-z0-9_\-]+\.(?:css|js))"`)
+var assetRef = regexp.MustCompile(`((?:src|href)="(/[A-Za-z0-9_\-]+\.(?:css|js)))"`)
 
-// serveFile serves an HTML page with versioned asset URLs (/app.css?v=X), so a
-// new release never pairs fresh HTML with stale CSS/JS from a browser or CDN cache.
-func versionAssets(b []byte, ver string) []byte {
-	return assetRef.ReplaceAll(b, []byte(`$1?v=`+url.QueryEscape(ver)+`"`))
+// assetHashes maps each embedded /x.css and /x.js to a short hash of its
+// content, used as its ?v= so a page always loads exactly the CSS/JS it was
+// built with — even between builds that share a version string.
+func assetHashes(f fs.FS) map[string]string {
+	out := map[string]string{}
+	fs.WalkDir(f, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || (!strings.HasSuffix(p, ".css") && !strings.HasSuffix(p, ".js")) || strings.Contains(p, "/") {
+			return nil
+		}
+		if b, err := fs.ReadFile(f, p); err == nil {
+			h := sha256.Sum256(b)
+			out["/"+p] = hex.EncodeToString(h[:5])
+		}
+		return nil
+	})
+	return out
 }
 
-func serveFile(w http.ResponseWriter, r *http.Request, f fs.FS, name, ver string) {
-	b, err := fs.ReadFile(f, name)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	b = versionAssets(b, ver)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Write(b)
+// versionAssets rewrites the page's CSS/JS references to content-hashed URLs
+// (/app.css?v=<hash>); a file without a known hash gets the release version.
+func (s *Server) versionAssets(b []byte) []byte {
+	return assetRef.ReplaceAllFunc(b, func(m []byte) []byte {
+		sm := assetRef.FindSubmatch(m)
+		v := s.assets[string(sm[2])]
+		if v == "" {
+			v = s.opt.Version
+		}
+		return []byte(string(sm[1]) + "?v=" + url.QueryEscape(v) + `"`)
+	})
 }
 
-// staticCache: versioned assets may be cached long; everything else must revalidate.
-func staticCache(h http.Handler) http.Handler {
+// staticCache: an asset requested with its current content hash may be cached
+// for good; anything else (unversioned, or an old/unknown ?v=) must revalidate,
+// so a CDN never stores new bytes under an old hash.
+func (s *Server) staticCache(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := r.URL.Query().Get("v")
 		switch {
-		case r.URL.Query().Get("v") != "":
+		case v != "" && (v == s.assets[r.URL.Path] || (s.assets[r.URL.Path] == "" && v == s.opt.Version)):
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		case strings.HasPrefix(r.URL.Path, "/download/") || r.URL.Path == "/install.sh":
 		default:
@@ -130,12 +149,28 @@ func staticCache(h http.Handler) http.Handler {
 	})
 }
 
+// Content-Security-Policy. The pages load only their own scripts (no inline
+// script, no eval); inline style attributes are used, images may be a custom
+// favicon on another host or a data: URL. A public page that carries the
+// admin's custom header/footer HTML gets cspCustom instead, which also allows
+// inline and https scripts, styles and frames, so analytics snippets or badges
+// pasted there keep working.
+const (
+	cspStrict = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; " +
+		"font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; " +
+		"manifest-src 'self'; worker-src 'self'"
+	cspCustom = "default-src 'self'; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: https: http:; " +
+		"font-src 'self' data: https:; connect-src 'self' https:; frame-src https:; object-src 'none'; base-uri 'self'; form-action 'self'; " +
+		"frame-ancestors 'self'; manifest-src 'self'; worker-src 'self'"
+)
+
 func secHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
 			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+			w.Header().Set("Content-Security-Policy", cspStrict)
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")

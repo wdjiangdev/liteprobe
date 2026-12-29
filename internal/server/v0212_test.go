@@ -1,10 +1,14 @@
 package server
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/wdjiangdev/liteprobe/internal/proto"
@@ -188,5 +192,58 @@ func TestTOTPCodeCannotBeSpentTwiceConcurrently(t *testing.T) {
 	prev, _ := TOTPCode(sec, time.Now().Unix()/30-1)
 	if s.checkSecondFactor(sec, 0, prev) {
 		t.Fatal("older time step accepted after a newer one")
+	}
+}
+
+func TestHashedAssetsAndCSP(t *testing.T) {
+	page := `<html><head><link rel="stylesheet" href="/app.css"></head><body><script src="/common.js"></script></body></html>`
+	s, err := New(Options{DataDir: t.TempDir(), Version: "0.2.12", Web: fstest.MapFS{
+		"web/index.html": {Data: []byte(page)}, "web/admin.html": {Data: []byte(page)},
+		"web/app.css": {Data: []byte("body{}")}, "web/common.js": {Data: []byte("var a=1")}, "web/sw.js": {Data: []byte("//")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	get := func(p string) (*http.Response, string) {
+		r, err := http.Get(ts.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r, string(b)
+	}
+	cssV, jsV := s.assets["/app.css"], s.assets["/common.js"]
+	if len(cssV) != 10 || cssV == jsV {
+		t.Fatalf("asset hashes: %v", s.assets)
+	}
+	r, body := get("/")
+	if !strings.Contains(body, `href="/app.css?v=`+cssV+`"`) || !strings.Contains(body, `src="/common.js?v=`+jsV+`"`) {
+		t.Fatalf("page not using hashed URLs: %s", body)
+	}
+	if csp := r.Header.Get("Content-Security-Policy"); csp != cspStrict {
+		t.Fatalf("public page CSP: %q", csp)
+	}
+	if r, _ := get("/admin"); r.Header.Get("Content-Security-Policy") != cspStrict {
+		t.Fatal("admin page without strict CSP")
+	}
+	if r, _ := get("/app.css?v=" + cssV); !strings.Contains(r.Header.Get("Cache-Control"), "immutable") {
+		t.Fatal("current hash not cached long")
+	}
+	for _, p := range []string{"/app.css?v=0.2.11", "/app.css?v=deadbeef00", "/app.css", "/sw.js"} {
+		if r, _ := get(p); r.Header.Get("Cache-Control") != "no-cache" {
+			t.Fatalf("%s: %q must revalidate", p, r.Header.Get("Cache-Control"))
+		}
+	}
+	// custom header HTML on public pages relaxes the script policy there only
+	s.store.mu.Lock()
+	s.store.D.Settings.FooterHTML = `<script async src="https://stats.example.com/a.js"></script>`
+	s.store.mu.Unlock()
+	if r, _ := get("/"); r.Header.Get("Content-Security-Policy") != cspCustom {
+		t.Fatal("custom HTML page should get the relaxed CSP")
+	}
+	if r, _ := get("/admin"); r.Header.Get("Content-Security-Policy") != cspStrict {
+		t.Fatal("admin must stay strict")
 	}
 }

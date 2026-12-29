@@ -650,6 +650,7 @@ a.stat[href]:hover{border-color:var(--accent)}
 .totp-s{flex:1;min-width:min(260px,100%)}
 .totp-s .row{display:flex;gap:8px;flex-wrap:wrap}
 .totp-s input{width:140px;font-family:var(--mono);letter-spacing:2px;font-size:16px}
+.totp-s input[type=password]{width:200px;font-family:inherit;letter-spacing:normal;font-size:14px}
 .secret{word-break:break-all;font-size:13px}
 .codes-box{margin-top:6px}
 .codes{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px;margin:8px 0}

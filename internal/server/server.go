@@ -96,7 +96,8 @@ type Server struct {
 	restoreMu   sync.Mutex
 	totpPending string // secret being set up, not yet confirmed (guarded by mu)
 
-	trusted []*net.IPNet // peers allowed to set forwarding headers
+	trusted []*net.IPNet      // peers allowed to set forwarding headers
+	assets  map[string]string // embedded /x.css|/x.js → content hash (set by routes)
 
 	login *loginLimiter
 }

@@ -115,7 +115,7 @@
 - [x] 7. 限制网卡/任务 key 数量，时间戳以服务端为准
 - [x] 15. 离线积压上限 + 分批回放，修复发送竞争
 - [x] 5. TOTP 防重放窗口；绑定 TOTP 需输入密码
-- [ ] 18. 静态资源哈希文件名；Service Worker 不缓存 /admin、分享页与 API；基础 CSP
+- [x] 18. 静态资源哈希文件名；Service Worker 不缓存 /admin、分享页与 API；基础 CSP
 
 ## 之后（小项）
 - [ ] 17. 只限 CPU 配额的容器内存统计；Docker 里只看到根分区的磁盘统计；ZFS dataset 重复计算

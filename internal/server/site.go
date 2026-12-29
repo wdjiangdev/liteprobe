@@ -183,13 +183,23 @@ func (s *Server) servePublic(sub fs.FS, name string) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		b = versionAssets(b, s.opt.Version)
+		b = s.versionAssets(b)
 		b = s.customize(b)
 		b = s.injectLang(b)
+		if s.hasCustomHTML() {
+			w.Header().Set("Content-Security-Policy", cspCustom)
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Write(b)
 	}
+}
+
+// hasCustomHTML reports whether public pages carry custom header/footer HTML.
+func (s *Server) hasCustomHTML() bool {
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	return strings.TrimSpace(s.store.D.Settings.HeaderHTML) != "" || strings.TrimSpace(s.store.D.Settings.FooterHTML) != ""
 }
 
 // defaultLang is the site's default UI language: zh (default), en or auto.
@@ -214,7 +224,7 @@ func (s *Server) serveAdminPage(w http.ResponseWriter, r *http.Request, sub fs.F
 		http.NotFound(w, r)
 		return
 	}
-	b = s.injectLang(versionAssets(b, ver))
+	b = s.injectLang(s.versionAssets(b))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Write(b)
