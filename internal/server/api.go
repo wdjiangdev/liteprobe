@@ -753,8 +753,9 @@ func (s *Server) handleNodeSave(w http.ResponseWriter, r *http.Request) {
 	if req.ResetDay < 1 || req.ResetDay > 31 {
 		req.ResetDay = 1
 	}
-	n.ResetDay, n.QuotaGB, n.Expire, n.Price, n.Currency, n.Cycle, n.Labels = req.ResetDay, req.QuotaGB, req.Expire, req.Price, req.Currency, NormCycle(req.Cycle), req.Labels
-	n.Tags, n.PublicRemark, n.Remark = clip(req.Tags, 300), clip(req.PublicRemark, 300), clip(req.Remark, 2000)
+	n.ResetDay, n.QuotaGB, n.Expire, n.Price, n.Currency, n.Cycle, n.Labels = req.ResetDay, req.QuotaGB, req.Expire, req.Price, req.Currency, req.Cycle, req.Labels
+	n.Tags, n.PublicRemark, n.Remark = req.Tags, req.PublicRemark, req.Remark
+	normNodeText(n) // whitelist currency / cycle / date / country, clip free text
 	n.AutoRenew = req.AutoRenew
 	if req.OfflineGrace >= 0 && req.OfflineGrace <= 86400 {
 		n.OfflineGrace = req.OfflineGrace

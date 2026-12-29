@@ -364,3 +364,25 @@ func TestLocalPathRedirect(t *testing.T) {
 		t.Fatalf("share redirect: %d %q", r.StatusCode, loc)
 	}
 }
+
+func TestNodeSaveWhitelistsPublicText(t *testing.T) {
+	s, ts := newTestServer(t)
+	adm, _, _ := login(t, ts, "x", "secret-pass", "")
+	st, m := adm.do("POST", "/api/admin/node", map[string]any{"name": "x", "currency": `"><img src=x onerror=alert(1)>`, "cycle": "<script>", "expire": "<b>2026</b>", "country": "<svg>", "price": 3})
+	if st != 200 {
+		t.Fatalf("save: %d %v", st, m)
+	}
+	n := s.store.node(m["id"].(string))
+	if n.Currency != "" || n.Cycle != "" || n.Expire != "" || n.Country != "" {
+		t.Fatalf("free text stored: %+v", n)
+	}
+	adm.do("POST", "/api/admin/node", map[string]any{"id": n.ID, "name": "x", "currency": "usd", "cycle": "月付", "expire": "2027-01-02", "country": "hk"})
+	if n.Currency != "USD" || n.Cycle != "月" || n.Expire != "2027-01-02" || n.Country != "HK" {
+		t.Fatalf("valid values: %+v", n)
+	}
+	_, pub := (&client{t: t, ts: ts}).do("GET", "/api/state", nil)
+	b, _ := json.Marshal(pub)
+	if strings.Contains(string(b), "<img") || strings.Contains(string(b), "<script") {
+		t.Fatal("markup in public state")
+	}
+}

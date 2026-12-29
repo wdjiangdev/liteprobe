@@ -134,7 +134,7 @@ function mrow(label, p, cap, on, txt) {
 function card(n) {
   const r = n.report || {}, on = n.online, oi = osInfo(n.os);
   const mem = pct(r.mem_used, r.mem_total), disk = pct(r.disk_used, r.disk_total), q = quotaPct(n);
-  const tags = ctags(n), price = priceStr(n), rem = remainStr(n), exp = expTxt(n);
+  const tags = ctags(n), price = esc(priceStr(n)), rem = esc(remainStr(n)), exp = expTxt(n); // 价格/币种/周期来自后台自由文本：一律转义
   const st = on ? `<span class="cst" title="${$t('已运行 {0}', [fmtUptimeLong(r.uptime)])}"><i class="sdot"></i>${fmtDur(r.uptime, true)}</span>`
     : `<span class="cst off" title="${$t('最后在线 {0}', [n.last_seen ? new Date(n.last_seen * 1000).toLocaleString(LOCALE, { hour12: false }) : '-'])}"><i class="sdot off"></i>${$t('离线 {0}', [n.last_seen ? fmtDur(Date.now() / 1000 - n.last_seen, true) : $t('从未上线')])}</span>`;
   const traffic = q != null ? mrow($t('配额'), q, BT(n.traffic_quota), true) : '';
@@ -188,7 +188,7 @@ function table(nodes) {
   <th class="c-sp">${sk('up', NET_LABELS.speed)}<span class="skud">${sk('up', '↑')}${sk('down', '↓')}</span></th>${nets.length ? `<th class="c-lat">${latH}</th>` : ''}
   <th class="c-traf">${sk('traffic', NET_LABELS.period)}<span class="skud">${sk('pup', '↑')}${sk('pdown', '↓')}</span></th><th class="c-price">${sk('price', $t('价格 · 剩余'))}</th><th class="c-tot" title="${NET_TITLES.total}">${sk('tup', ($t('累计') + '<small>' + $t('开机以来') + '</small>'))}<span class="skud">${sk('tup', '↑')}${sk('tdown', '↓')}</span></th>
   </tr></thead><tbody>${nodes.map(n => {
-    const r = n.report || {}, on = n.online, q = quotaPct(n), e = expireInfo(n), price = priceStr(n), tags = ctags(n);
+    const r = n.report || {}, on = n.online, q = quotaPct(n), e = expireInfo(n), price = esc(priceStr(n)), tags = ctags(n);
     const mem = pct(r.mem_used, r.mem_total), disk = pct(r.disk_used, r.disk_total);
     const lv = [r.load1, r.load5, r.load15].map(v => (+v || 0).toFixed(2)), load = `${lv[0]}<span class="l5"> ${lv[1]} ${lv[2]}</span>`;
     return `<tr class="${on ? '' : 'off'}" data-href="${nodeLink(n)}">
@@ -201,7 +201,7 @@ function table(nodes) {
     <td class="c-traf" title="${$t('{0}{1} 重置', [q != null ? `${$t('配额 {0} / {1}（{2}%），', [B(n.traffic_used), BT(n.traffic_quota), q.toFixed(1)])}` : $t('不限量，'), new Date(n.traffic_reset * 1000).toLocaleDateString(LOCALE)])}">${q != null
       ? `<div class="c2 tq"><b>${q.toFixed(0)}%</b>${bar(q)}${udHTML(n, 'period')}</div>`
       : `<div class="c2 sp">${udHTML(n, 'period')}</div>`}</td>
-    <td class="c-price">${price || e.t ? `<div class="c2 pr"><span>${price || dash}</span><small>${[remainStr(n), e.t ? `<span class="${e.c}">${e.t}</span>` : ''].filter(Boolean).join(' · ')}</small></div>` : dash}</td>
+    <td class="c-price">${price || e.t ? `<div class="c2 pr"><span>${price || dash}</span><small>${[esc(remainStr(n)), e.t ? `<span class="${e.c}">${e.t}</span>` : ''].filter(Boolean).join(' · ')}</small></div>` : dash}</td>
     <td class="c-tot"><div class="c2 sp">${udHTML(n, 'total')}</div></td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
@@ -326,7 +326,7 @@ function render() {
     const ms = s.runners && s.runners.length ? Math.min(...s.runners.filter(r => r.ok).map(r => r.ms).concat([Infinity])) : Infinity;
     const st = { up: ('<span class="stxt"><span class="sdot"></span>' + $t('正常') + '</span>'), down: ('<span class="stxt"><span class="sdot off"></span>' + $t('故障') + '</span>'), unknown: ('<span class="muted">' + $t('未知') + '</span>') }[s.status];
     const cert = s.cert_days == null ? '-' : `<span class="${s.cert_days < 7 ? 'bad' : s.cert_days < 14 ? 'warn' : ''}">${$t('{0} 天', [s.cert_days])}</span>`;
-    return `<tr><td>${esc(s.name)} <span class="tag">${s.type.toUpperCase()}</span></td><td>${st}</td><td class="num">${ms === Infinity ? '-' : ms.toFixed(0) + 'ms'}</td><td class="num">${cert}</td>
+    return `<tr><td>${esc(s.name)} <span class="tag">${esc(String(s.type || '').toUpperCase())}</span></td><td>${st}</td><td class="num">${ms === Infinity ? '-' : ms.toFixed(0) + 'ms'}</td><td class="num">${cert}</td>
       <td>${(s.runners || []).map(r => `<span class="${r.ok ? 'ok' : 'bad'}" title="${esc(r.err || '')}">${esc(r.runner === '服务端' ? $t('服务端') : r.runner)}</span>`).join(' ')}</td></tr>`;
   }).join(''));
 }
