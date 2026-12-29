@@ -1,5 +1,13 @@
 # 更新日志
 
+## v0.2.15 - 2026-12-29
+
+English: "Select all" switch next to multi-select node lists in admin dialogs (latency task sources, service monitor runners), with indeterminate state for partial selection.
+
+- **新功能：多选节点「全选」开关**。「延迟任务」编辑框的「执行节点」标签旁新增「全选」复选框：勾上即全部节点勾选，取消即全部取消；手动勾满时自动变为勾选，只勾了一部分时显示半选
+- 同一组件也用在「服务监控」的「检测点」多选上；选项少于 2 个时不显示
+- 只改前端，不改变任何已有任务的勾选状态；Service Worker 缓存 v20
+
 ## v0.2.14 - 2026-12-29
 
 English: Latency tasks can opt in to the dashboard line ranking (per-task switch, off by default, also for existing tasks); opted-in tasks become extra tabs after the carriers with the same best/worst rules.

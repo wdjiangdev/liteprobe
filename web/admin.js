@@ -23,7 +23,7 @@ function copy(text) {
 function fieldHTML([k, label, type = 'text', opts], v) {
   if (type === 'check') return `<label class="chk"><input type="checkbox" name="${k}" ${v ? 'checked' : ''}><span>${label}</span></label>`;
   if (type === 'select') return `<div class="fld"><label>${label}</label><select name="${k}">${opts.map(([ov, ol]) => `<option value="${esc(ov)}" ${String(v) === String(ov) ? 'selected' : ''}>${esc(ol)}</option>`).join('')}</select></div>`;
-  if (type === 'checks') return `<div class="fld wide"><label>${label}</label><div class="chks">${opts.map(([ov, ol]) => `<label class="chk"><input type="checkbox" name="${k}" value="${esc(ov)}" ${(v || []).includes(ov) ? 'checked' : ''}><span>${esc(ol)}</span></label>`).join('') || ('<span class="muted">' + $t('暂无可选项') + '</span>')}</div></div>`;
+  if (type === 'checks') return `<div class="fld wide"><div class="fhd"><label>${label}</label>${opts.length > 1 ? `<label class="chk chkall"><input type="checkbox" data-all="${k}"><span>${$t('全选')}</span></label>` : ''}</div><div class="chks">${opts.map(([ov, ol]) => `<label class="chk"><input type="checkbox" name="${k}" value="${esc(ov)}" ${(v || []).includes(ov) ? 'checked' : ''}><span>${esc(ol)}</span></label>`).join('') || ('<span class="muted">' + $t('暂无可选项') + '</span>')}</div></div>`;
   if (type === 'textarea') return `<div class="fld wide"><label>${label}</label><textarea name="${k}" rows="3">${esc(v ?? '')}</textarea></div>`;
   return `<div class="fld${type === 'number' || type === 'date' ? ' half' : ''}${opts && opts.wide ? ' wide' : ''}"><label>${label}</label><input name="${k}" type="${type}" value="${esc(v ?? '')}" ${type === 'number' ? 'step="any" inputmode="decimal"' : ''} ${opts && opts.ph ? `placeholder="${esc(opts.ph)}"` : ''} ${type === 'password' ? 'autocomplete="off"' : ''}></div>`;
 }
@@ -32,6 +32,15 @@ function formHTML(fields, obj) {
   return `<div class="form">${rest.map(f => fieldHTML(f, obj[f[0]])).join('')}</div>` +
     (checks.length ? `<div class="chks">${checks.map(f => fieldHTML(f, obj[f[0]])).join('')}</div>` : '');
 }
+// "select all" switch for multi-select checks: checked = all, indeterminate = some
+function syncChkAll(root) {
+  $$('[data-all]', root).forEach(a => { const bs = $$(`[name="${a.dataset.all}"]`, root), n = bs.filter(b => b.checked).length; a.checked = n === bs.length; a.indeterminate = n > 0 && n < bs.length; });
+}
+document.addEventListener('change', e => {
+  const t = e.target, root = t.closest && t.closest('#dlgBody'); if (!root) return;
+  if (t.dataset.all) $$(`[name="${t.dataset.all}"]`, root).forEach(b => b.checked = t.checked);
+  if (t.dataset.all || $(`[data-all="${t.name}"]`, root)) syncChkAll(root);
+});
 function readForm(root, fields, base = {}) {
   const o = { ...base };
   for (const [k, , type = 'text'] of fields) {
@@ -42,7 +51,7 @@ function readForm(root, fields, base = {}) {
   return o;
 }
 function dialog(title, html, onOk, okText = $t('保存')) {
-  $('#dlgTitle').textContent = title; $('#dlgBody').innerHTML = html; $('#dlgOk').textContent = okText;
+  $('#dlgTitle').textContent = title; $('#dlgBody').innerHTML = html; syncChkAll($('#dlgBody')); $('#dlgOk').textContent = okText;
   const d = $('#dlg'), f = $('#dlgForm'), ok = $('#dlgOk');
   d.onclose = null;
   // OK runs onOk with the dialog still open; it closes only when onOk did not
