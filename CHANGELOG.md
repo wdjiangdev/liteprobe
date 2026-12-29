@@ -7,6 +7,7 @@ English: First batch of fixes from the v0.2.16 code review (high-severity items 
 - **上报写失败不再静默停报**（审查高危1）。此前 report 写失败时上报循环直接退出、会话不关闭：读侧还活着时 agent 自认已连接、永久停报且永不重连。现在写失败打日志并关连接，逼读侧报错走重连退避，积压结果仍留待下一会话回放
 - **agent 半开连接自愈**（审查高危2）。此前 agent 只靠 120 秒读超时判断连接死活，且服务端 WebSocket Ping 帧会续期：主控重启后若路径半开（TCP 仍 ESTAB、数据发不出去、也读不到断开），中间层续发的 Ping 能让 agent 一直以为连接正常、永不重连（2026-12-29 线上实测一台卡住靠手动重启恢复）。现在 agent 每 20 秒发应用层 ping、主控立刻回 pong；超过 60 秒没收到任何服务端数据消息（pong/config 等都算，WebSocket Ping 帧不算）就主动断开走现有重连退避，日志打 `heartbeat timeout`
 - **旧主控兼容**：主控在 welcome 里带心跳能力标记，agent 只对带标记的主控启用 60 秒判定。按主控先升、agent 后自更新的顺序全程生效；若主控回滚到旧版，新 agent 不会被误杀，半开自愈退回旧的 120 秒读超时行为
+- **页头 logo 与文字对齐**：logo 由 22px 降到 19px，与 17px 标题字高视觉对齐（此前比字高出一截、偏大）；首页、节点页、后台三处一致；Service Worker 缓存 v22
 
 ## v0.2.16 - 2026-12-29
 
