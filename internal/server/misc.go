@@ -98,6 +98,23 @@ func (s *Server) agentBinary(arch string) (string, string) {
 }
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("file") == "SHA256SUMS" {
+		// checksums of the agent binaries this panel serves, in sha256sum format
+		// (install.sh verifies a panel download against it and fails closed)
+		var b strings.Builder
+		for _, a := range []string{"amd64", "arm64"} {
+			if _, sum := s.agentBinary(a); sum != "" {
+				b.WriteString(sum + "  liteprobe-linux-" + a + "\n")
+			}
+		}
+		if b.Len() == 0 {
+			http.Error(w, "no agent binaries", 404)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write([]byte(b.String()))
+		return
+	}
 	arch := strings.TrimPrefix(r.PathValue("file"), "agent-linux-")
 	p, sum := s.agentBinary(arch)
 	if p == "" {

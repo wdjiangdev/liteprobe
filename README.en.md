@@ -42,9 +42,9 @@ curl -fsSL https://raw.githubusercontent.com/wdjiangdev/liteprobe/main/install.s
 - `--listen` accepts several comma-separated addresses. For example, when cloudflared runs in Docker, `--listen 127.0.0.1:8090,172.17.0.1:8090` lets the container reach the panel over the docker0 bridge (not exposed to the internet); use `http://172.17.0.1:8090` as the tunnel service.
 - Real visitor IPs: `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For` are only read on connections from `--trusted-proxies` (default `127.0.0.1,::1`); every other peer is identified by its TCP address, so a forged header cannot dodge the login limit. When the proxy runs in Docker, list that container's IP (e.g. `--trusted-proxies 127.0.0.1,::1,172.17.0.2`, see `docker inspect`; a fixed container IP is best) rather than all of `172.17.0.0/16`. `upgrade-server` keeps the previous value when the flag is omitted.
 - Put it behind Nginx / Caddy / Cloudflare Tunnel with an https domain (the WebSocket path `/ws/agent` shares the web port, so Cloudflare Tunnel works as is), then fill in the public URL under **Admin → Settings**.
-- If GitHub is slow, set `LP_GITHUB_MIRROR=https://your-mirror-prefix/`.
+- If GitHub is slow, set `LP_GITHUB_MIRROR=https://your-mirror-prefix/` (https only). Every download is verified against the release `SHA256SUMS` and the install stops on a mismatch; `--allow-http` permits an http mirror/panel (not recommended).
 
-Upgrade: `bash install.sh upgrade-server [--version v0.1.0]`; uninstall: `bash install.sh uninstall-server`.
+Upgrade: `bash install.sh upgrade-server [--version v0.1.0]` (no version = latest; `--listen`, `--trusted-proxies` etc. not given keep the current service settings; data/binary/unit are backed up to `/opt/liteprobe/upgrade-backups/` first (newest 5 kept), the new server is health-checked and rolled back automatically on failure); uninstall: `bash install.sh uninstall-server`.
 
 ### 2. Add nodes and install the agent
 

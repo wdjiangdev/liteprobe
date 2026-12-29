@@ -3,14 +3,17 @@
 #   服务端: curl -fsSL https://raw.githubusercontent.com/wdjiangdev/liteprobe/main/install.sh | bash -s -- server --password 'xxx' [--listen 127.0.0.1:8090]
 #   Agent : curl -fsSL https://你的面板/install.sh | bash -s -- agent --server https://你的面板 --token TOKEN [--name 名称]
 #   卸载  : bash install.sh uninstall-agent | uninstall-server
-#   升级  : bash install.sh upgrade-server [--version v0.1.0]
+#   升级  : bash install.sh upgrade-server [--version v0.1.0]   （不带 --version 升到最新；未传的参数沿用现有服务设置）
+# 所有下载都按 release 的 SHA256SUMS 校验，校验不通过即中止；镜像/面板地址须为 https（--allow-http 可放行）
 set -euo pipefail
 
 REPO="wdjiangdev/liteprobe"
 DEFAULT_VERSION="__LP_DEFAULT_VERSION__"   # 由服务端下发时替换为服务端版本
-GH_MIRROR="${LP_GITHUB_MIRROR:-}"           # 可选 GitHub 加速前缀，如 https://ghproxy.example/
-SERVER_DIR="/opt/liteprobe"
-AGENT_DIR="/opt/liteprobe-agent"
+GH_MIRROR="${LP_GITHUB_MIRROR:-}"           # 可选 GitHub 加速前缀，如 https://ghproxy.example/（必须 https）
+ALLOW_HTTP="${LP_ALLOW_HTTP:-0}"            # 1 = 允许 http 镜像 / http 面板下载（不推荐）
+SERVER_DIR="${LP_SERVER_DIR:-/opt/liteprobe}"
+AGENT_DIR="${LP_AGENT_DIR:-/opt/liteprobe-agent}"
+UNIT_DIR="${LP_UNIT_DIR:-/etc/systemd/system}"
 
 if [ -t 1 ]; then # 无 TTY（如 komari 批量执行、cron）时不输出颜色码
   red() { printf '\033[31m%s\033[0m\n' "$*"; }
@@ -32,14 +35,18 @@ case "$(uname -m)" in
 esac
 
 fetch() { # url dest
-  if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 --max-time 180 --retry 2 -o "$2" "$1"
+  if command -v curl >/dev/null; then curl -fsSL --proto '=https,http' --connect-timeout 10 --max-time 180 --retry 2 -o "$2" "$1"
   elif command -v wget >/dev/null; then wget -q -T 15 -t 2 -O "$2" "$1"
   else die "需要 curl 或 wget"; fi
 }
 
+is_concrete() { # 具体版本号（非 latest/dev/占位符）
+  case "$1" in ""|latest|dev|"__LP_DEFAULT""_VERSION__") return 1 ;; *) return 0 ;; esac
+}
+
 gh_url() { # version file
   local v="$1" f="$2"
-  if [ -z "$v" ] || [ "$v" = "latest" ] || [ "$v" = "__LP_DEFAULT_VERSION__" ] || [ "$v" = "dev" ]; then
+  if ! is_concrete "$v"; then
     echo "${GH_MIRROR}https://github.com/${REPO}/releases/latest/download/${f}"
   else
     case "$v" in v*) ;; *) v="v$v" ;; esac
@@ -47,10 +54,52 @@ gh_url() { # version file
   fi
 }
 
-check_bin() { chmod +x "$1"; "$1" version >/dev/null 2>&1; }
+# latest → 具体标签（跟随 releases/latest 跳转），避免下载二进制与 SHA256SUMS 之间正好发布新版本；失败则保持 latest
+resolve_version() {
+  is_concrete "$1" && { echo "$1"; return; }
+  local u=""
+  if command -v curl >/dev/null; then
+    u="$(curl -fsSIL -o /dev/null -w '%{url_effective}' --connect-timeout 10 --max-time 30 "${GH_MIRROR}https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+  fi
+  case "$u" in */releases/tag/v[0-9]*) echo "${u##*/tag/}" ;; *) echo latest ;; esac
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null; then shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v openssl >/dev/null; then openssl dgst -sha256 "$1" | awk '{print $NF}'
+  else return 1; fi
+}
+
+verify_sum() { # file name sumsfile —— 失败即返回非 0（fail closed）
+  local want got
+  want="$(awk -v f="$2" '{n=$2; sub(/^\*/, "", n)} n==f {print tolower($1); exit}' "$3" 2>/dev/null || true)"
+  [ -n "$want" ] || { red "SHA256SUMS 中没有 $2"; return 1; }
+  got="$(sha256_of "$1")" || { red "缺少 sha256sum/shasum/openssl，无法校验"; return 1; }
+  [ "$got" = "$want" ] || { red "$2 SHA256 不匹配（期望 $want，实际 $got）"; return 1; }
+}
+
+gh_get() { # version file dest sumsfile —— 从 GitHub Releases 下载并校验
+  fetch "$(gh_url "$1" "$2")" "$3" && verify_sum "$3" "$2" "$4"
+}
+
+require_https() { # url what
+  case "$1" in
+    https://*) return 0 ;;
+    "") return 0 ;;
+  esac
+  [ "$ALLOW_HTTP" = "1" ] && { red "警告: $2 不是 https（已用 --allow-http 放行）"; return 0; }
+  die "$2 必须是 https 地址（$1）；确需使用请加 --allow-http"
+}
+
+check_bin() { # file [expected-version]
+  chmod +x "$1"
+  local out; out="$("$1" version 2>/dev/null)" || return 1
+  if [ -n "${2:-}" ] && is_concrete "$2" && [ "$out" != "${2#v}" ]; then red "版本不符：期望 ${2#v}，实际 $out"; return 1; fi
+}
 
 MODE="${1:-}"; shift || true
-LISTEN="127.0.0.1:8090"; PASSWORD="${LP_ADMIN_PASSWORD:-}"; VERSION="$DEFAULT_VERSION"
+LISTEN=""; PASSWORD="${LP_ADMIN_PASSWORD:-}"; VERSION=""
 SERVER=""; TOKEN=""; NO_UPDATE=0; FROM=""; NAME=""; TRUSTED=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -58,6 +107,7 @@ while [ $# -gt 0 ]; do
     --port) LISTEN="127.0.0.1:$2"; shift 2 ;;
     --password) PASSWORD="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
+    --allow-http) ALLOW_HTTP=1; shift ;;
     --server) SERVER="${2%/}"; shift 2 ;;
     --token) TOKEN="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;     # 注册时的节点名；也用于按名称认领「待接入」节点
@@ -67,41 +117,120 @@ while [ $# -gt 0 ]; do
     *) die "未知参数: $1" ;;
   esac
 done
+# 面板下发的脚本把 DEFAULT_VERSION 换成面板版本：Agent 默认装同版本；upgrade-server 不锁版本，默认升到最新
+if [ -z "$VERSION" ]; then
+  if [ "$MODE" = "upgrade-server" ]; then VERSION=latest; else VERSION="$DEFAULT_VERSION"; fi
+fi
+case "$MODE" in server|upgrade-server|agent) require_https "$GH_MIRROR" "LP_GITHUB_MIRROR" ;; esac
+UNIT="$UNIT_DIR/liteprobe.service"
+LP_TMP=""
+trap 'if [ -n "$LP_TMP" ]; then rm -rf "$LP_TMP"; fi' EXIT
+
+unit_flag() { # flag —— 从现有服务单元的 ExecStart 读取参数值
+  [ -f "$UNIT" ] || return 0
+  sed -n "s/^ExecStart=.* $1 \([^ ]*\).*/\1/p" "$UNIT" | head -n1
+}
+
+health_check() { # expected-version —— 服务 active 且 /install.sh 返回的版本号正确
+  local addr hostport code i body
+  addr="${LISTEN%%,*}"
+  case "$addr" in
+    :*) hostport="127.0.0.1$addr" ;;
+    0.0.0.0:*) hostport="127.0.0.1:${addr##*:}" ;;
+    "[::]":*) hostport="[::1]:${addr##*:}" ;;
+    *) hostport="$addr" ;;
+  esac
+  for i in $(seq 1 30); do
+    sleep 1
+    systemctl is-active --quiet liteprobe || continue
+    if command -v curl >/dev/null; then body="$(curl -fsS --max-time 5 "http://$hostport/install.sh" 2>/dev/null || true)"
+    else body="$(wget -q -T 5 -O - "http://$hostport/install.sh" 2>/dev/null || true)"; fi
+    case "$body" in *"DEFAULT_VERSION=\"$1\""*) return 0 ;; esac
+  done
+  return 1
+}
+
+BK=""
+backup_server() { # 升级前备份 data（不含 data/backups）、二进制、dist、服务单元
+  BK="$SERVER_DIR/upgrade-backups/$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$BK/data"
+  chmod 700 "$SERVER_DIR/upgrade-backups" "$BK"
+  local f
+  for f in "$SERVER_DIR/data"/* "$SERVER_DIR/data"/.[!.]*; do
+    [ -e "$f" ] || continue
+    [ "$(basename "$f")" = "backups" ] && continue
+    cp -a "$f" "$BK/data/"
+  done
+  [ -f "$SERVER_DIR/liteprobe" ] && cp -a "$SERVER_DIR/liteprobe" "$BK/liteprobe"
+  [ -d "$SERVER_DIR/dist" ] && cp -a "$SERVER_DIR/dist" "$BK/dist"
+  [ -f "$UNIT" ] && cp -a "$UNIT" "$BK/liteprobe.service"
+  green "已备份到 $BK"
+  # 只保留最近 5 次升级备份
+  ls -1d "$SERVER_DIR/upgrade-backups"/*/ 2>/dev/null | sort | head -n -5 | xargs -r rm -rf || true
+}
+
+rollback_server() {
+  red "升级失败，回滚到升级前版本…"
+  systemctl stop liteprobe 2>/dev/null || true
+  local f
+  for f in "$BK/data"/* "$BK/data"/.[!.]*; do
+    [ -e "$f" ] || continue
+    rm -rf "$SERVER_DIR/data/$(basename "$f")"
+    cp -a "$f" "$SERVER_DIR/data/"
+  done
+  [ -f "$BK/liteprobe" ] && cp -a "$BK/liteprobe" "$SERVER_DIR/liteprobe"
+  [ -d "$BK/dist" ] && { rm -rf "$SERVER_DIR/dist"; cp -a "$BK/dist" "$SERVER_DIR/dist"; }
+  [ -f "$BK/liteprobe.service" ] && cp -a "$BK/liteprobe.service" "$UNIT"
+  systemctl daemon-reload
+  systemctl start liteprobe || true
+  sleep 2
+  if systemctl is-active --quiet liteprobe; then die "已回滚并恢复运行（备份保留在 $BK）。日志: journalctl -u liteprobe -n 50"
+  else die "回滚后服务仍未运行，请手动检查（备份在 $BK）: journalctl -u liteprobe -n 50"; fi
+}
 
 install_server() {
+  local existing=""
+  [ -f "$SERVER_DIR/liteprobe" ] && [ -f "$UNIT" ] && existing=1
+  # 未传的参数沿用现有服务单元（升级或重装都一样）
+  [ -z "$LISTEN" ] && LISTEN="$(unit_flag --listen)"
+  [ -z "$LISTEN" ] && LISTEN="127.0.0.1:8090"
+  [ -z "$TRUSTED" ] && TRUSTED="$(unit_flag --trusted-proxies)"
+  local envs=""
+  [ -f "$UNIT" ] && envs="$(grep -E '^Environment=' "$UNIT" || true)"
+
   mkdir -p "$SERVER_DIR/data" "$SERVER_DIR/dist"
   chmod 700 "$SERVER_DIR/data"
-  local tmp; tmp="$(mktemp -d)"
+  LP_TMP="$(mktemp -d)"; local tmp="$LP_TMP"
+  VERSION="$(resolve_version "$VERSION")"
   green "下载 LiteProbe ($VERSION, $ARCH)…"
-  fetch "$(gh_url "$VERSION" "liteprobe-linux-$ARCH")" "$tmp/liteprobe" || die "下载失败，可设置 LP_GITHUB_MIRROR 加速"
-  check_bin "$tmp/liteprobe" || die "二进制无法运行"
+  fetch "$(gh_url "$VERSION" SHA256SUMS)" "$tmp/SHA256SUMS" || die "SHA256SUMS 下载失败，无法校验，已中止（可设置 LP_GITHUB_MIRROR 加速）"
+  gh_get "$VERSION" "liteprobe-linux-$ARCH" "$tmp/liteprobe" "$tmp/SHA256SUMS" || die "下载或校验失败，已中止"
+  check_bin "$tmp/liteprobe" "$VERSION" || die "二进制无法运行"
+  local newver; newver="$("$tmp/liteprobe" version)"
   # 供 Agent 从面板下载的双架构二进制
   for a in amd64 arm64; do
     if [ "$a" = "$ARCH" ]; then cp "$tmp/liteprobe" "$tmp/liteprobe-linux-$a"
-    else fetch "$(gh_url "$VERSION" "liteprobe-linux-$a")" "$tmp/liteprobe-linux-$a" || red "警告: $a 二进制下载失败（该架构 Agent 将改从 GitHub 下载）"; fi
+    else gh_get "$VERSION" "liteprobe-linux-$a" "$tmp/liteprobe-linux-$a" "$tmp/SHA256SUMS" || { rm -f "$tmp/liteprobe-linux-$a"; red "警告: $a 二进制下载/校验失败（该架构 Agent 将改从 GitHub 下载）"; }; fi
   done
+  [ -n "$existing" ] && backup_server
   systemctl stop liteprobe 2>/dev/null || true
   install -m 755 "$tmp/liteprobe" "$SERVER_DIR/liteprobe"
   for a in amd64 arm64; do [ -f "$tmp/liteprobe-linux-$a" ] && install -m 755 "$tmp/liteprobe-linux-$a" "$SERVER_DIR/dist/liteprobe-linux-$a"; done
-  rm -rf "$tmp"
   local gen=""
   if [ ! -f "$SERVER_DIR/data/data.json" ] || [ -n "$PASSWORD" ]; then
     if [ -z "$PASSWORD" ]; then PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"; gen=1; fi
-    "$SERVER_DIR/liteprobe" passwd --data "$SERVER_DIR/data" --password "$PASSWORD" >/dev/null
-  fi
-  # 升级时没传 --trusted-proxies 就沿用旧服务里的设置
-  if [ -z "$TRUSTED" ] && [ -f /etc/systemd/system/liteprobe.service ]; then
-    TRUSTED="$(sed -n 's/.*--trusted-proxies \([^ ]*\).*/\1/p' /etc/systemd/system/liteprobe.service | head -n1)"
+    "$SERVER_DIR/liteprobe" passwd --data "$SERVER_DIR/data" --password "$PASSWORD" >/dev/null || { [ -n "$existing" ] && rollback_server; die "设置密码失败"; }
   fi
   local tp=""
   [ -n "$TRUSTED" ] && tp=" --trusted-proxies $TRUSTED"
-  cat >/etc/systemd/system/liteprobe.service <<EOF
+  cat >"$UNIT" <<EOF
 [Unit]
 Description=LiteProbe server
 After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
+${envs}
 ExecStart=$SERVER_DIR/liteprobe server --listen $LISTEN --data $SERVER_DIR/data --dist $SERVER_DIR/dist$tp
 Restart=always
 RestartSec=3
@@ -112,38 +241,44 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now liteprobe >/dev/null 2>&1
-  sleep 1
-  systemctl is-active --quiet liteprobe || die "服务启动失败: journalctl -u liteprobe -n 50"
-  green "LiteProbe 服务端已启动: http://$LISTEN  （后台 /admin）"
+  systemctl enable liteprobe >/dev/null 2>&1 || true
+  systemctl restart liteprobe || true
+  if ! health_check "$newver"; then
+    [ -n "$existing" ] && rollback_server
+    die "服务启动失败: journalctl -u liteprobe -n 50"
+  fi
+  green "LiteProbe 服务端 $newver 已启动: http://$LISTEN  （后台 /admin）"
+  [ -n "$existing" ] && green "升级前备份: $BK（出问题可用它回滚）"
   [ -n "$gen" ] && green "已生成管理员密码: $PASSWORD （仅显示这一次，请妥善保存）"
-  echo "建议用 Nginx/Caddy/Cloudflare Tunnel 反代到 https 域名，并在 后台-设置 填写公开访问地址。"
+  [ -n "$existing" ] || echo "建议用 Nginx/Caddy/Cloudflare Tunnel 反代到 https 域名，并在 后台-设置 填写公开访问地址。"
 }
 
 install_agent() {
   [ -n "$SERVER" ] && [ -n "$TOKEN" ] || die "需要 --server 和 --token"
   case "$NAME" in *[\"\\%\$\`]*) die "--name 不能包含引号、反斜杠、% \$ 或反引号" ;; esac
   mkdir -p "$AGENT_DIR"
-  local tmp; tmp="$(mktemp)"
-  local ok=""
+  LP_TMP="$(mktemp -d)"; local tmpd="$LP_TMP"
+  local tmp="$tmpd/liteprobe" ok=""
   if [ "$FROM" != "server" ]; then
     green "从 GitHub Releases 下载 Agent ($ARCH)…"
-    if fetch "$(gh_url "$VERSION" "liteprobe-linux-$ARCH")" "$tmp" 2>/dev/null && check_bin "$tmp"; then ok=1; fi
+    if fetch "$(gh_url "$VERSION" SHA256SUMS)" "$tmpd/SHA256SUMS" 2>/dev/null \
+      && gh_get "$VERSION" "liteprobe-linux-$ARCH" "$tmp" "$tmpd/SHA256SUMS" 2>/dev/null && check_bin "$tmp"; then ok=1; fi
   fi
   if [ -z "$ok" ]; then
     green "从面板下载 Agent ($ARCH)…"
-    fetch "$SERVER/download/agent-linux-$ARCH" "$tmp" && check_bin "$tmp" && ok=1 || true
+    require_https "$SERVER" "面板地址（下载 Agent）"
+    if fetch "$SERVER/download/SHA256SUMS" "$tmpd/PANEL_SUMS" && fetch "$SERVER/download/agent-linux-$ARCH" "$tmp" \
+      && verify_sum "$tmp" "liteprobe-linux-$ARCH" "$tmpd/PANEL_SUMS" && check_bin "$tmp"; then ok=1; fi
   fi
-  [ -n "$ok" ] || die "Agent 下载失败"
+  [ -n "$ok" ] || die "Agent 下载或 SHA256 校验失败，已中止"
   systemctl stop liteprobe-agent 2>/dev/null || true
   install -m 755 "$tmp" "$AGENT_DIR/liteprobe"
-  rm -f "$tmp"
   rm -f "$AGENT_DIR/agent.json"   # 新 token 生效（自动注册的节点 token 会重新写入）
   local extra=""
   [ "$NO_UPDATE" = "1" ] && extra=" --no-update"
   local name_line=""
   [ -n "$NAME" ] && name_line="Environment=\"LP_NAME=$NAME\""
-  cat >/etc/systemd/system/liteprobe-agent.service <<EOF
+  cat >$UNIT_DIR/liteprobe-agent.service <<EOF
 [Unit]
 Description=LiteProbe agent
 After=network-online.target
@@ -160,7 +295,7 @@ MemoryMax=64M
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod 600 /etc/systemd/system/liteprobe-agent.service
+  chmod 600 $UNIT_DIR/liteprobe-agent.service
   systemctl daemon-reload
   systemctl enable --now liteprobe-agent >/dev/null 2>&1
   sleep 1
@@ -182,7 +317,7 @@ EOF
 
 uninstall_unit() { # name dir
   systemctl disable --now "$1" >/dev/null 2>&1 || true
-  rm -f "/etc/systemd/system/$1.service"
+  rm -f "$UNIT_DIR/$1.service"
   systemctl daemon-reload
   rm -rf "$2"
   green "$1 已卸载"

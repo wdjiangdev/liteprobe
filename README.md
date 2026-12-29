@@ -42,9 +42,9 @@ curl -fsSL https://raw.githubusercontent.com/wdjiangdev/liteprobe/main/install.s
 - `--listen` 支持逗号分隔多个地址。例如 cloudflared 跑在 Docker 里时，可用 `--listen 127.0.0.1:8090,172.17.0.1:8090` 让容器经 docker0 网桥访问（该地址不对公网开放），Tunnel 服务地址填 `http://172.17.0.1:8090`。
 - 真实访客 IP：只有来自 `--trusted-proxies`（默认 `127.0.0.1,::1`）的连接才会读取 `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For`，其他来源一律用 TCP 对端地址，防止伪造 IP 绕过登录限速。反代跑在 Docker 里时，填该容器的 IP（如 `--trusted-proxies 127.0.0.1,::1,172.17.0.2`，`docker inspect` 可查；建议给容器固定 IP），尽量不要信任整个 `172.17.0.0/16`。`upgrade-server` 不带此参数时沿用原设置。
 - 建议用 Nginx / Caddy / Cloudflare Tunnel 反代成 https 域名（WebSocket 路径 `/ws/agent` 与网页同端口，Cloudflare Tunnel 可直接用），然后在 **后台 → 设置** 填写「公开访问地址」。
-- GitHub 访问慢可设置 `LP_GITHUB_MIRROR=https://你的加速前缀/`。
+- GitHub 访问慢可设置 `LP_GITHUB_MIRROR=https://你的加速前缀/`（必须 https）。所有下载都按 release 的 `SHA256SUMS` 校验，不通过即中止；确需 http 镜像/面板可加 `--allow-http`（不推荐）。
 
-升级：`bash install.sh upgrade-server [--version v0.1.0]`；卸载：`bash install.sh uninstall-server`。
+升级：`bash install.sh upgrade-server [--version v0.1.0]`（不带版本升到最新；未传的 `--listen`、`--trusted-proxies` 等沿用现有服务设置；升级前自动备份 data/二进制/服务单元到 `/opt/liteprobe/upgrade-backups/`（保留最近 5 次），启动后做健康检查，失败自动回滚）；卸载：`bash install.sh uninstall-server`。
 
 ### 2. 添加节点并安装 Agent
 
