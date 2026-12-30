@@ -730,7 +730,7 @@ th small{font-size:10px;color:var(--muted);font-weight:400;margin-left:2px}
 
 /* 整行/整卡可点击进入详情 */
 #nodes [data-href]{cursor:pointer}
-#nodes tr[data-href]:hover td{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+@media (hover:hover){#nodes tr[data-href]:hover td{background:var(--tint)}#nodes tr[data-href]:hover td.c-name{background:var(--tint-solid)}}
 #nodes .ncard[data-href]:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
 .langbtn{min-width:38px;font-weight:600;letter-spacing:.02em}
 /* dashboard: best / worst lines */

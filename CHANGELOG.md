@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.2.28 - 2026-12-30
+
+English: Really fixes the see-through sticky name cell on phones: a later, higher-priority row-hover rule for clickable rows still painted it translucent; it now uses the opaque tint and only on hover-capable devices; SW cache v30.
+
+- **手机表格名称格重叠（续）**：v0.2.27 没修到根上，可点击行另有一条优先级更高的悬停规则（#nodes tr[data-href]:hover td）把固定名称格刷成半透明；改为名称格用不透明色，且仅在有鼠标的设备生效
+- SW 缓存 v30
+
 ## v0.2.27 - 2026-12-30
 
 English: Phone table fix: the sticky name cell no longer turns see-through on a tapped/hovered row (single opaque color instead of a layered background), and row hover only applies on devices with a real pointer; SW cache v29.
