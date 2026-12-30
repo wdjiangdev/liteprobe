@@ -1,5 +1,5 @@
-:root{--bg:#f7f5f0;--card:#fff;--fg:#1d2330;--muted:#78716a;--border:#e8e3d9;--grid:#f2eee6;--accent:#14b8a6;--accent-ink:#0f8f82;--ok:#14b8a6;--warn:#d98a06;--bad:#e5534b;--bar:#ece7dd;--off:#a8a29a;--tint:color-mix(in srgb,var(--accent) 7%,transparent);--mono:ui-monospace,"JetBrains Mono","SF Mono",SFMono-Regular,Consolas,Menlo,monospace;--r:8px;color-scheme:light}
-[data-theme=dark]{--bg:#0b1020;--card:#121a2e;--fg:#e4e8f1;--muted:#8992a8;--border:#1e2842;--grid:#172038;--accent:#2dd4bf;--accent-ink:#2dd4bf;--ok:#2dd4bf;--warn:#fbbf24;--bad:#ff6b63;--bar:#1f2a45;--off:#4a536b;--tint:color-mix(in srgb,var(--accent) 8%,transparent);color-scheme:dark}
+:root{--bg:#f7f5f0;--card:#fff;--fg:#1d2330;--muted:#78716a;--border:#e8e3d9;--grid:#f2eee6;--accent:#14b8a6;--accent-ink:#0f8f82;--ok:#14b8a6;--warn:#d98a06;--bad:#e5534b;--bar:#ece7dd;--off:#a8a29a;--tint:color-mix(in srgb,var(--accent) 7%,transparent);--tint-solid:color-mix(in srgb,var(--accent) 7%,var(--card));--mono:ui-monospace,"JetBrains Mono","SF Mono",SFMono-Regular,Consolas,Menlo,monospace;--r:8px;color-scheme:light}
+[data-theme=dark]{--bg:#0b1020;--card:#121a2e;--fg:#e4e8f1;--muted:#8992a8;--border:#1e2842;--grid:#172038;--accent:#2dd4bf;--accent-ink:#2dd4bf;--ok:#2dd4bf;--warn:#fbbf24;--bad:#ff6b63;--bar:#1f2a45;--off:#4a536b;--tint:color-mix(in srgb,var(--accent) 8%,transparent);--tint-solid:color-mix(in srgb,var(--accent) 8%,var(--card));color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
 a{color:var(--accent-ink);text-decoration:none}
@@ -383,7 +383,6 @@ header h1{font-weight:650;letter-spacing:.01em}
 .ntable th,.ntable td{height:58px;padding:0 9px;vertical-align:middle;white-space:nowrap;border-bottom:1px solid var(--border);box-sizing:border-box}
 .ntable thead th{height:40px;background:var(--grid);color:var(--muted);font-weight:500;font-size:12px}
 .ntable tbody tr:last-child td{border-bottom:0}
-.ntable tbody tr:hover td{background:var(--tint)}
 .ntable td:first-child{box-shadow:inset 3px 0 0 var(--ok),inset -1px 0 0 var(--border)}
 .ntable th.c-name,.ntable td.c-name{position:sticky;left:0;background:var(--card)}
 .ntable thead th.c-name{background:var(--grid);box-shadow:inset -1px 0 0 var(--border);z-index:3}
@@ -391,7 +390,8 @@ header h1{font-weight:650;letter-spacing:.01em}
 /* sticky 名称格需不透明底：悬停时与其余格一样是 --tint 叠在卡片色上（离线行同样，暗色 8% 自动对齐） */
 .ntable tr.off td.c-name{background:color-mix(in srgb,var(--bad) 4%,var(--card))}
 .ntable tr.off td{background:color-mix(in srgb,var(--bad) 4%,transparent)}
-.ntable tbody tr:hover td.c-name,.ntable tbody tr.off:hover td.c-name{background:linear-gradient(var(--tint),var(--tint)),var(--card)}
+/* 悬停只在有鼠标的设备生效（iOS 点按会粘住 :hover）；sticky 名称格用单层不透明色，WebKit 下多层背景会透出底下滚动的列 */
+@media (hover:hover){.ntable tbody tr:hover td{background:var(--tint)}.ntable tbody tr:hover td.c-name,.ntable tbody tr.off:hover td.c-name{background:var(--tint-solid)}}
 .ntable tr.off td:first-child{box-shadow:inset 3px 0 0 var(--bad),inset -1px 0 0 var(--border)}
 .ntable tr.off td>*{opacity:.6}
 .ntable tr.off td.c-name>*,.ntable tr.off td.c-st>*,.ntable tr.off td.c-price>*{opacity:1}

@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.2.27 - 2026-12-30
+
+English: Phone table fix: the sticky name cell no longer turns see-through on a tapped/hovered row (single opaque color instead of a layered background), and row hover only applies on devices with a real pointer; SW cache v29.
+
+- **手机表格名称格不再透出底下的列**：iOS 上点按或滑动时行会粘住悬停态，固定名称格的多层背景在 WebKit 下透明，横滑时 CPU/内存等列从名称下方透出、重绘后才恢复；改为单层不透明色（新增 --tint-solid，暗色同步），并且行悬停高亮只在有鼠标的设备生效
+- SW 缓存 v29
+
 ## v0.2.26 - 2026-12-30
 
 English: Fixes from the v0.2.25 review: task-result frames are rate limited by a token bucket (5/s, burst 12) and the agent paces backlog batches 250ms apart, so a reconnect replay is no longer silently dropped; the homepage table no longer repaints while a finger or scroll is moving it (repaint deferred until 800ms after, scroll position kept); the name column width is capped on an inner block (300px desktop, 150px phone) so long names and remarks truncate; alert retries only resend failed channels, skip when no channel exists and drop a firing notice whose alert already recovered; WeCom text is cut by bytes (≤2040, UTF-8 safe); the node page live view refreshes ping-task charts every 30s and reloads them on range switch; plus small fixes (offline-row hover color, dead sticky header rule removed, traceroute polling guard, backup "too many entries / too large" error codes, changelog heading).
