@@ -110,12 +110,15 @@ var errCodes = map[string]string{
 	"备份里没有 data.json":  "backup_no_data",
 	"data.json 内容为空":   "backup_data_empty",
 	"没有可用的通知渠道":        "no_channel",
+	"备份文件条目过多":         "backup_too_many_entries",
+	"备份文件过大":           "backup_too_large",
 	errPasswordTooLong: "password_too_long",
 }
 
 // errPrefixes map messages with a dynamic tail ("前缀：详情") to a code + detail.
 var errPrefixes = []struct{ prefix, code string }{
 	{"备份文件损坏：", "backup_corrupt"},
+	{"备份文件过大：", "backup_too_large"},
 	{"data.json 无法解析：", "backup_data_invalid"},
 	{"history.gob 无法解析：", "backup_hist_invalid"},
 	{"保留旧数据失败：", "backup_keep_failed"},

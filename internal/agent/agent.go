@@ -244,6 +244,10 @@ const (
 	batchesPerReport = 5         // frames sent per report tick while draining
 )
 
+// resultBatchGap spaces the batches of one flush (the server accepts a burst
+// of 12 and ~5 frames/s sustained per connection). A var so tests can shrink it.
+var resultBatchGap = 250 * time.Millisecond
+
 // addResult queues one task result, dropping the oldest beyond maxBacklog.
 func (a *Agent) addResult(tr proto.TaskResult) {
 	if len(tr.Err) > 300 {
@@ -285,8 +289,16 @@ func (a *Agent) requeue(b []proto.TaskResult) {
 
 // flushResults sends queued results in batches on conn. A batch whose send
 // fails goes back to the queue instead of being lost.
-func (a *Agent) flushResults(conn *websocket.Conn) error {
+func (a *Agent) flushResults(ctx context.Context, conn *websocket.Conn) error {
 	for i := 0; i < batchesPerReport; i++ {
+		if i > 0 && resultBatchGap > 0 {
+			// pace batches so the server's per-connection limiter never drops one
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(resultBatchGap):
+			}
+		}
 		b := a.takeBatch()
 		if len(b) == 0 {
 			return nil
@@ -435,7 +447,7 @@ func (a *Agent) reportLoop(ctx context.Context, conn *websocket.Conn) {
 			a.failSession(conn, err) // results stay queued for the next session
 			return
 		}
-		if err := a.flushResults(conn); err != nil {
+		if err := a.flushResults(ctx, conn); err != nil {
 			a.failSession(conn, err)
 			return
 		}

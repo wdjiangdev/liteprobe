@@ -88,6 +88,42 @@ type Backup struct {
 	Nodes, Groups int
 }
 
+// errBackupTooLarge marks a decompressed stream over the backup size cap.
+var errBackupTooLarge = errors.New("backup too large")
+
+// capReader reads at most n bytes and then fails with errBackupTooLarge (an
+// io.LimitReader would end in a plain EOF that tar reports as corruption).
+type capReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	if c.n <= 0 {
+		var one [1]byte
+		if k, _ := c.r.Read(one[:]); k > 0 {
+			return 0, errBackupTooLarge
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > c.n {
+		p = p[:c.n]
+	}
+	k, err := c.r.Read(p)
+	c.n -= int64(k)
+	return k, err
+}
+
+// backupReadErr names a size overrun (decompressed cap or upload limit) as
+// too large instead of reporting it as a corrupt archive.
+func backupReadErr(err error) error {
+	var mbe *http.MaxBytesError
+	if errors.Is(err, errBackupTooLarge) || errors.As(err, &mbe) {
+		return errors.New("备份文件过大")
+	}
+	return fmt.Errorf("备份文件损坏：%v", err)
+}
+
 // ReadBackup parses and validates a backup archive.
 func ReadBackup(r io.Reader) (*Backup, error) {
 	gz, err := gzip.NewReader(r)
@@ -96,7 +132,7 @@ func ReadBackup(r io.Reader) (*Backup, error) {
 	}
 	// Cap the total decompressed stream: per-entry limits alone let a
 	// gzip bomb burn CPU/memory through thousands of skipped entries.
-	tr := tar.NewReader(io.LimitReader(gz, maxBackupSize+4<<20))
+	tr := tar.NewReader(&capReader{r: gz, n: maxBackupSize + 4<<20})
 	b := &Backup{}
 	var gotMeta bool
 	entries := 0
@@ -106,7 +142,7 @@ func ReadBackup(r io.Reader) (*Backup, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("备份文件损坏：%v", err)
+			return nil, backupReadErr(err)
 		}
 		if entries++; entries > 16 {
 			return nil, errors.New("备份文件条目过多")
@@ -128,10 +164,10 @@ func ReadBackup(r io.Reader) (*Backup, error) {
 		}
 		buf, err := io.ReadAll(io.LimitReader(tr, lim+1))
 		if err != nil {
-			return nil, fmt.Errorf("备份文件损坏：%v", err)
+			return nil, backupReadErr(err)
 		}
 		if int64(len(buf)) > lim {
-			return nil, fmt.Errorf("%s 过大", name)
+			return nil, fmt.Errorf("备份文件过大：%s", name)
 		}
 		switch name {
 		case backupMetaName:

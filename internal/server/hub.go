@@ -358,7 +358,8 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	ws.SetPongHandler(func(string) error { ws.SetReadDeadline(time.Now().Add(90 * time.Second)); return nil })
-	var lastReport, lastResults, lastPong time.Time
+	var lastReport, lastPong time.Time
+	resLimit := newTokenBucket(resultFramesPerSec, resultFrameBurst)
 	for {
 		ws.SetReadDeadline(time.Now().Add(90 * time.Second))
 		_, msg, err := ws.ReadMessage()
@@ -385,10 +386,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 				s.onReport(node.ID, &rep)
 			}
 		case proto.TypeTaskResult:
-			if time.Since(lastResults) < 200*time.Millisecond {
-				continue
+			if !resLimit.allow(time.Now()) {
+				continue // result flood: a draining backlog sends ~4 frames/s, well under the bucket
 			}
-			lastResults = time.Now()
 			var res []proto.TaskResult
 			if json.Unmarshal(env.D, &res) == nil {
 				s.onTaskResults(node.ID, res)
@@ -888,4 +888,39 @@ func normIPs(list []string) []string {
 		}
 	}
 	return out
+}
+
+// Task-result frames are rate limited per connection by a token bucket: a
+// reconnecting agent replays its backlog as a burst of batches (up to
+// batchesPerReport back to back, then ~4/s), which a fixed minimum gap would
+// silently drop, while a flood is still capped at the sustained rate.
+const (
+	resultFramesPerSec = 5.0
+	resultFrameBurst   = 12.0
+)
+
+type tokenBucket struct {
+	rate, burst, tokens float64
+	last                time.Time
+}
+
+func newTokenBucket(rate, burst float64) *tokenBucket {
+	return &tokenBucket{rate: rate, burst: burst, tokens: burst}
+}
+
+func (b *tokenBucket) allow(now time.Time) bool {
+	if !b.last.IsZero() {
+		if el := now.Sub(b.last).Seconds(); el > 0 {
+			b.tokens += el * b.rate
+			if b.tokens > b.burst {
+				b.tokens = b.burst
+			}
+		}
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }

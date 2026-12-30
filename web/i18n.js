@@ -47,6 +47,8 @@ const I18N = {
     "err.backup_keep_failed": "保留旧数据失败",
     "err.backup_keep_hist_failed": "保留旧历史失败",
     "err.backup_not_liteprobe": "不是 LiteProbe 备份文件",
+    "err.backup_too_many_entries": "备份文件条目过多",
+    "err.backup_too_large": "备份文件过大",
     "err.password_too_long": "密码不能超过 72 字节（约 24 个汉字）",
     // @@ERRZH-END
   },
@@ -91,6 +93,8 @@ const I18N = {
     "err.backup_keep_failed": "Could not keep the old data",
     "err.backup_keep_hist_failed": "Could not keep the old history",
     "err.backup_not_liteprobe": "Not a LiteProbe backup",
+    "err.backup_too_many_entries": "The backup has too many entries",
+    "err.backup_too_large": "The backup is too large",
     "err.password_too_long": "Password must be at most 72 bytes",
     // @@ERREN-END
     // @@EN-BEGIN

@@ -1,11 +1,23 @@
 # 更新日志
 
+## v0.2.26 - 2026-12-30
+
+English: Fixes from the v0.2.25 review: task-result frames are rate limited by a token bucket (5/s, burst 12) and the agent paces backlog batches 250ms apart, so a reconnect replay is no longer silently dropped; the homepage table no longer repaints while a finger or scroll is moving it (repaint deferred until 800ms after, scroll position kept); the name column width is capped on an inner block (300px desktop, 150px phone) so long names and remarks truncate; alert retries only resend failed channels, skip when no channel exists and drop a firing notice whose alert already recovered; WeCom text is cut by bytes (≤2040, UTF-8 safe); the node page live view refreshes ping-task charts every 30s and reloads them on range switch; plus small fixes (offline-row hover color, dead sticky header rule removed, traceroute polling guard, backup "too many entries / too large" error codes, changelog heading).
+
+- **任务结果限速改令牌桶**（审查高危）：单连接任务结果帧由「200ms 内只收一帧」改为令牌桶（持续约 5 帧/秒、突发 12），agent 重连回放积压时背靠背发出的批次不再被静默丢弃；agent 同一轮内批次间隔 250ms（随会话取消）；补测试：同连接背靠背 5 帧全部入库
+- **首页横滑不再被重绘打断**（审查高危）：手机上手指按住、表格或页面滚动中及结束后 800ms 内，2 秒轮询推迟表格重绘，停下后补渲染并保留横向滚动位置；点排序/分组等主动操作仍立即重绘
+- **名称列宽度真正生效**（审查中危）：宽度约束从单元格移到单元格内的块元素（桌面上限 300px、手机固定 150px），长节点名与公开备注出省略号，不再把整列撑宽
+- **告警重试不重复发**（审查中危）：重试只发给上次失败的渠道，已成功的不再收到重复通知；没有可用渠道时不重试；重试前告警若已恢复，不再补发「告警/持续告警」；补测试
+- **企业微信按字节截断**（审查中危）：企业微信文本按 UTF-8 字节截到 ≤2040 字节（不切断多字节字符），中文长消息不再超过 2048 字节上限被拒；补测试
+- **节点页实时延迟图会刷新**（审查中危）：live 模式下延迟任务图每 30 秒刷新一次（此前从不刷新）；切换时间范围立即重新加载，7 天切实时不再残留 7 天数据；旧范围的慢请求不再覆盖新图
+- **小修**（审查低危）：离线行悬停时固定的名称格与其余格同色（--tint 叠加卡片色，暗色一致）；删掉无效的表头 sticky top 规则；路由追踪连点只保留最新一次的轮询；备份导入「条目过多」「文件过大」有独立错误码与中英文案（解压超上限不再报成「备份文件损坏：unexpected EOF」）；更新日志 v0.2.21 标题更正；表格改 border-collapse:separate（视觉不变，iOS Safari 固定列边框更稳）；Service Worker 缓存 v28
+
 ## v0.2.25 - 2026-12-30
 
 English: The homepage table view now shows every column at any screen width and scrolls horizontally instead of hiding columns on narrow screens; the node column stays pinned on the left while scrolling.
 
 - **表格视图全列显示+横向滚动**（用户反馈）：去掉按屏宽逐级隐藏列（状态/价格/三网延迟/硬盘/本期流量此前在窄屏被藏、累计流量要 ≥1620px 才显示），全部列在任何屏宽都显示；表格设最小宽度，窄屏在表格容器内横向滑动看全部列，宽屏外观不变、无多余滚动条
-- **节点列固定左侧**：横滑时节点列 sticky 固定在左边不跟着滑，背景不透明（浅色/深色、hover、离线行都不透出下层文字），左侧状态色条保留；手机上名称列固定 150px、标签仍显示（过长省略），行高与字号保持原样
+- **节点列固定左侧**：横滑时节点列 sticky 固定在左边不跟着滑，背景不透明（浅色/深色、hover、离线行都不透出下层文字），左侧状态色条保留；手机上名称列固定 150px、标签仍显示（过长省略），行高与字号保持原样；Service Worker 缓存 v27
 
 ## v0.2.24 - 2026-12-29
 
@@ -48,7 +60,7 @@ English: Third batch of the v0.2.16 code review, part 2 (server/agent robustness
 - **告警投递重试**（审查中危）：渠道瞬时故障时 30 秒、2 分钟后各重试一次，不再因状态已推进而永久丢失 firing 通知
 - **agent 侧健壮性**（审查中危）：Collector 加锁，跨 session 并发采集不再竞态；所有发送都做连接身份校验，旧会话的 trace/IP 上报不会写到新连接上；traceroute 并发上限 2；ICMP 回包必须来自目标本身（raw socket 还须带本进程 id），伪造回包刷不了延迟/丢包数；自更新拒绝非更新版本，防降级循环安装。签名校验未做：需要先建签名密钥体系，现保留 SHA-256 校验+trial 回滚，残余风险是主控被攻陷时可推送任意新版本二进制
 
-## v0.2.22 - 2026-12-29
+## v0.2.21 - 2026-12-29
 
 English: The table view now shows a node's public remark (after the spec line), and the tag area is wider so two tags fit next to the name instead of the second being clipped.
 

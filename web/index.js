@@ -284,9 +284,27 @@ function matches(n, gname) {
   return query.split(/\s+/).every(w => hay.includes(w));
 }
 
+// 触摸或滚动（含表格横滑）进行中及结束后 IDLE_MS 内，推迟节点表格重绘
+const IDLE_MS = 800;
+let touching = false, lastInteract = 0, repaintTimer = 0;
+const markInteract = () => { lastInteract = Date.now(); };
+document.addEventListener('touchstart', () => { touching = true; markInteract(); }, { passive: true, capture: true });
+document.addEventListener('touchmove', markInteract, { passive: true, capture: true });
+['touchend', 'touchcancel'].forEach(ev => document.addEventListener(ev, () => { touching = false; markInteract(); }, { passive: true, capture: true }));
+document.addEventListener('scroll', markInteract, { passive: true, capture: true }); // capture 才能收到 .tablewrap 的滚动
+function interacting() { return touching || Date.now() - lastInteract < IDLE_MS; }
+function deferRepaint() {
+  if (repaintTimer) return;
+  const tick = () => {
+    if (interacting()) { repaintTimer = setTimeout(tick, Math.max(50, IDLE_MS - (Date.now() - lastInteract))); return; }
+    repaintTimer = 0; render(true);
+  };
+  repaintTimer = setTimeout(tick, IDLE_MS);
+}
+
 function setHTML(el, html) { if (el._h !== html) { el.innerHTML = html; el._h = html; } }
 
-function render() {
+function render(auto) { // auto=true：定时轮询触发（可因触摸/滚动推迟）；用户操作触发的立即重绘
   if (!state) return;
   document.title = siteTitle(state.title); $('#title a span').textContent = siteTitle(state.title); $('#ver').textContent = 'v' + state.version;
   if (state.admin) $('#adminLink').textContent = $t('后台 ✓');
@@ -314,7 +332,9 @@ function render() {
     : view === 'table' ? table(nodes) : `<div class="grid">${nodes.map(card).join('')}</div>`;
   // 只在内容变化时重绘，并保留滚动位置，避免每 2 秒跳动
   const box = $('#nodes');
-  if (box._h !== html) {
+  if (auto === true && box._h !== html && box.querySelector('.tablewrap') && interacting()) {
+    deferRepaint(); // 触摸/滚动中重绘会打断手机横滑：结束 800ms 后再补渲染
+  } else if (box._h !== html) {
     const w = box.querySelector('.tablewrap'), sl = w ? w.scrollLeft : 0, sy = window.scrollY;
     box.style.minHeight = box.offsetHeight + 'px';
     box.innerHTML = html; box._h = html;
@@ -334,8 +354,8 @@ function render() {
 }
 
 async function poll() {
-  try { state = await api('/api/state'); render(); } catch (e) { }
+  try { state = await api('/api/state'); render(true); } catch (e) { }
   setTimeout(poll, document.hidden ? 10000 : 2000);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) api('/api/state').then(s => { state = s; render(); }).catch(() => { }); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) api('/api/state').then(s => { state = s; render(true); }).catch(() => { }); });
 poll();

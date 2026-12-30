@@ -198,7 +198,7 @@ func TestTruncateRunesAndChannelCap(t *testing.T) {
 	if truncateRunes("短", 4000) != "短" {
 		t.Fatal("short string mangled")
 	}
-	// wecom payload content is capped at 2000 runes
+	// wecom payload content is capped at 2040 bytes (UTF-8 safe)
 	var content string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
@@ -215,8 +215,8 @@ func TestTruncateRunesAndChannelCap(t *testing.T) {
 	if err := sendChannel(ch, Event{}, strings.Repeat("题", 900), long); err != nil {
 		t.Fatal(err)
 	}
-	if n := utf8.RuneCountInString(content); n > 2000 {
-		t.Fatalf("wecom content %d runes, want <=2000", n)
+	if n := len(content); n > maxWecomBytes || n < maxWecomBytes-3 || !utf8.ValidString(content) {
+		t.Fatalf("wecom content %d bytes, want <=%d and valid UTF-8", n, maxWecomBytes)
 	}
 }
 

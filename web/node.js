@@ -16,7 +16,7 @@ const LIVE_N = 180; // 实时：最近 180 个点（2 秒一个，约 6 分钟�
 
 function renderRanges() {
   $('#ranges').innerHTML = RANGES.map(([k, v]) => `<button type="button" class="${k === range ? 'on' : ''}" data-r="${k}">${v}</button>`).join('');
-  $$('#ranges button').forEach(t => t.onclick = () => { range = t.dataset.r; localStorage.setItem('lp-range', range); renderRanges(); loadHist(); });
+  $$('#ranges button').forEach(t => t.onclick = () => { range = t.dataset.r; localStorage.setItem('lp-range', range); lastPingLoad = 0; renderRanges(); loadHist(); });
 }
 
 // ---------- 头部 / 指标 / 信息 ----------
@@ -208,7 +208,7 @@ async function loadHist() {
   loadPings();
 }
 
-let lastPingLoad = 0;
+let lastPingLoad = 0, pingGen = 0;
 async function loadPings() {
   const tasks = (state.pings || []).filter(p => p.results.some(r => r.node_id === id));
   $('#pingSection').hidden = !tasks.length;
@@ -216,11 +216,13 @@ async function loadPings() {
   // live 模式每 2 秒轮询状态，延迟任务图 30 秒刷一次足够，别串行 N 请求打满
   if (range === 'live' && Date.now() - lastPingLoad < 30000) return;
   lastPingLoad = Date.now();
+  const my = ++pingGen; // 切换范围后，旧范围的慢请求不再画到图上
   $('#pingCharts').innerHTML = tasks.map((t, i) => `<div class="card chartc"><div class="chh"><h3>${esc(t.name)}</h3><span class="chv muted">→ ${esc(t.target || '')}</span></div><canvas class="chart" id="p${i}"></canvas></div>`).join('');
   const rg = range === 'live' ? '1h' : range;
   await Promise.all(tasks.map(async (t, i) => {
     try {
       const h = await api(`/api/ping_history?task=${encodeURIComponent(t.id)}&range=${rg}`);
+      if (my !== pingGen) return;
       const loss = h.series[id + ':loss'] || [], marks = [];
       loss.forEach((v, j) => { if (v > 0) marks.push({ i: j, s: 0, w: v / 50 }); });
       drawChart($('#p' + i), h.times, [{ name: $t('延迟'), color: '#14b8a6', area: true, vals: h.series[id + ':ms'] || [] }], { fmt: v => Math.round(v) + 'ms', marks });
@@ -236,9 +238,10 @@ async function loadState(first) {
   if (first) {
     renderRanges(); loadHist();
     if (state.admin) setupTrace();
-  } else if (range === 'live') renderCharts();
+  } else if (range === 'live') { renderCharts(); loadPings(); } // loadPings 自带 30 秒节流
 }
 
+let traceGen = 0;
 async function setupTrace() {
   $('#traceSection').hidden = false;
   try {
@@ -251,18 +254,23 @@ async function setupTrace() {
   $('#traceBtn').onclick = async () => {
     const target = $('#traceTarget').value.trim();
     if (!target) return;
+    const my = ++traceGen; // 连点只保留最新一次追踪的轮询
     $('#traceOut').innerHTML = ('<span class="muted">' + $t('追踪中…') + '</span>');
     try {
       const { id: tid } = await api('/api/admin/trace', { node: id, target });
+      if (my !== traceGen) return;
       let tries = 0, fails = 0;
       const tick = async () => {
+        if (my !== traceGen) return;
         if (++tries > 80) { $('#traceOut').innerHTML = `<span class="bad">${$t('追踪超时')}</span>`; return; }
         let r;
         try { r = await api('/api/admin/trace?id=' + tid); fails = 0; }
         catch (e) {
+          if (my !== traceGen) return;
           if (++fails >= 5) { $('#traceOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; return; }
           setTimeout(tick, 1500); return;
         }
+        if (my !== traceGen) return;
         $('#traceOut').innerHTML = `<div class="muted">${$t('{0} · 方式 {1} {2} {3}', [esc(r.target), esc(r.method || '-'), r.done ? $t('· 完成') : $t('· 进行中…'), r.err ? '<span class="bad">' + esc(r.err) + '</span>' : ''])}</div>
           <div class="tablewrap"><table><thead><tr><th>${$t('跳')}</th><th>${$t('地址')}</th><th class="num">${$t('延迟')}</th></tr></thead><tbody>
           ${(r.hops || []).map(h => `<tr><td class="num">${h.ttl}</td><td class="mono">${esc(h.addr)}</td><td class="num">${h.addr === '*' ? '-' : h.ms.toFixed(1) + 'ms'}</td></tr>`).join('')}</tbody></table></div>
@@ -270,7 +278,7 @@ async function setupTrace() {
         if (!r.done) setTimeout(tick, 1500);
       };
       tick();
-    } catch (e) { $('#traceOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+    } catch (e) { if (my === traceGen) $('#traceOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
   };
 }
 

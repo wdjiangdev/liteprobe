@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Channel is one notification destination.
@@ -87,25 +88,56 @@ func truncateRunes(s string, max int) string {
 const (
 	maxNotifyTitle = 500
 	maxNotifyBody  = 4000
+	maxWecomBytes  = 2040
 )
 
+// notifyRetryWaits are the delays before each delivery attempt (a var so
+// tests can shrink them).
+var notifyRetryWaits = []time.Duration{0, 30 * time.Second, 2 * time.Minute}
+
+// sendChannelFn is the per-channel sender (swapped in tests).
+var sendChannelFn = sendChannel
+
 // notifyRetry delivers with retries: alert state already advanced when the
-// event was produced, so a transient channel failure must not lose it.
+// event was produced, so a transient channel failure must not lose it. Only
+// the channels that failed are retried (no duplicates on the ones that
+// worked); nothing is retried when no channel is configured; and a firing /
+// repeat notice is dropped once its alert has meanwhile recovered.
 func (s *Server) notifyRetry(as AlertSettings, e Event) {
-	for i, wait := range []time.Duration{0, 30 * time.Second, 2 * time.Minute} {
+	var only map[string]bool // nil = every channel of the event
+	for i, wait := range notifyRetryWaits {
 		if wait > 0 {
 			time.Sleep(wait)
 		}
-		if err := s.notify(as, e); err == nil {
+		if i > 0 && (e.State == "firing" || e.State == "repeat") && s.alert != nil && !s.alert.IsFiring(e.Key) {
+			log.Printf("notify %s: alert recovered before retry; not re-sending %s", e.Key, e.State)
 			return
-		} else if i == 2 {
+		}
+		failed, sent, err := s.notifyChannels(as, e, only)
+		if err == nil || sent == 0 {
+			return
+		}
+		if i == len(notifyRetryWaits)-1 {
 			log.Printf("notify %s: giving up after retries: %v", e.Key, err)
+			return
+		}
+		only = map[string]bool{}
+		for _, id := range failed {
+			only[id] = true
 		}
 	}
 }
 
 // notify delivers an event to its channels (all enabled ones when none listed).
 func (s *Server) notify(as AlertSettings, e Event) error {
+	_, _, err := s.notifyChannels(as, e, nil)
+	return err
+}
+
+// notifyChannels sends to the event's enabled channels, restricted to the ids
+// in only when it is non-nil. It returns the ids that failed and how many
+// channels were attempted.
+func (s *Server) notifyChannels(as AlertSettings, e Event, only map[string]bool) (failed []string, sent int, err error) {
 	s.store.mu.RLock()
 	site := s.store.D.Settings.SiteTitle
 	s.store.mu.RUnlock()
@@ -115,14 +147,14 @@ func (s *Server) notify(as AlertSettings, e Event) error {
 	}
 	body := truncateRunes(RenderTemplate(bodyTplFor(e.Lang, as.BodyTpl), e, site, s.tz()), maxNotifyBody)
 	var errs []string
-	sent := 0
 	for _, ch := range as.Channels {
-		if !ch.Enabled || (len(e.Channels) > 0 && !contains(e.Channels, ch.ID)) {
+		if !ch.Enabled || (len(e.Channels) > 0 && !contains(e.Channels, ch.ID)) || (only != nil && !only[ch.ID]) {
 			continue
 		}
 		sent++
-		if err := sendChannel(ch, e, title, body); err != nil {
+		if err := sendChannelFn(ch, e, title, body); err != nil {
 			errs = append(errs, ch.Name+": "+err.Error())
+			failed = append(failed, ch.ID)
 		}
 	}
 	if sent == 0 {
@@ -130,9 +162,26 @@ func (s *Server) notify(as AlertSettings, e Event) error {
 	}
 	if len(errs) > 0 {
 		log.Printf("notify %s: %s", e.Key, strings.Join(errs, "; "))
-		return errors.New(strings.Join(errs, "; "))
+		return failed, sent, errors.New(strings.Join(errs, "; "))
 	}
-	return nil
+	return nil, sent, nil
+}
+
+// truncateBytes caps s at max bytes without splitting a UTF-8 sequence,
+// marking the cut with … (3 bytes, counted in max).
+func truncateBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	const ell = "…"
+	if max < len(ell) {
+		return ""
+	}
+	cut := max - len(ell)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + ell
 }
 
 func postJSON(u string, v any) error {
@@ -173,11 +222,10 @@ func hmacB64(key, msg string) string {
 func sendChannel(ch *Channel, e Event, title, body string) error {
 	title = truncateRunes(title, maxNotifyTitle)
 	body = truncateRunes(body, maxNotifyBody)
-	textLimit := maxNotifyBody
+	text := truncateRunes(title+"\n"+body, maxNotifyBody)
 	if ch.Type == "wecom" {
-		textLimit = 2000 // WeCom robot content cap is ~2048 bytes
+		text = truncateBytes(text, maxWecomBytes) // WeCom robot text content cap is 2048 bytes (UTF-8)
 	}
-	text := truncateRunes(title+"\n"+body, textLimit)
 	switch ch.Type {
 	case "telegram":
 		if ch.Token == "" || ch.Chat == "" {

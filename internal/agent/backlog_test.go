@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +23,7 @@ func TestBacklogCapAndRequeue(t *testing.T) {
 		t.Fatalf("backlog not capped to the newest %d: %d, first %d", maxBacklog, len(a.results), a.results[0].At)
 	}
 	// not connected: the batch goes back, in order, nothing lost
-	if err := a.flushResults(nil); err == nil {
+	if err := a.flushResults(context.Background(), nil); err == nil {
 		t.Fatal("flush without a connection must fail")
 	}
 	if len(a.results) != maxBacklog || a.results[0].At != 500 || a.results[maxBacklog-1].At != maxBacklog+499 {
@@ -69,13 +70,13 @@ func TestBacklogReplayInBatches(t *testing.T) {
 		a.addResult(proto.TaskResult{Kind: "svc", ID: "s", Err: long, At: int64(i)})
 	}
 	for len(a.results) > 0 {
-		if err := a.flushResults(conn); err != nil {
+		if err := a.flushResults(context.Background(), conn); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// a stale connection handle (ended session) cannot write on the current one
 	a.addResult(proto.TaskResult{Kind: "svc", ID: "s", At: 9999})
-	if err := a.flushResults(&websocket.Conn{}); err == nil || len(a.results) != 1 {
+	if err := a.flushResults(context.Background(), &websocket.Conn{}); err == nil || len(a.results) != 1 {
 		t.Fatal("old session wrote on the current connection")
 	}
 	time.Sleep(300 * time.Millisecond)

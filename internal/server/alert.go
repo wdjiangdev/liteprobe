@@ -134,6 +134,14 @@ func (a *Alerter) Prune(seen map[string]bool, keep func(key string) bool) {
 	}
 }
 
+// IsFiring reports whether key is currently firing.
+func (a *Alerter) IsFiring(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := a.states[key]
+	return st != nil && st.firing
+}
+
 // Firing lists the keys that are currently firing.
 func (a *Alerter) Firing() []string {
 	a.mu.Lock()

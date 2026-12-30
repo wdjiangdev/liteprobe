@@ -3,7 +3,7 @@
 // share link. HTML is network-first (one entry per page, query ignored);
 // assets are cached only under their content-hashed URL (?v=), so new HTML
 // never pairs with old JS. The cache is bounded (oldest entries dropped).
-const CACHE = 'liteprobe-v27';
+const CACHE = 'liteprobe-v28';
 const MAX_ENTRIES = 40;
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => {
