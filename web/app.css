@@ -378,15 +378,21 @@ header h1{font-weight:650;letter-spacing:.01em}
 .osv{display:inline-flex;align-items:center;gap:6px;min-width:0}
 .osv>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 表格视图：两行单元格，固定行高、统一垂直居中、数字等宽 */
-.home .tablewrap{background:var(--card)}
-.ntable{font-size:13px;border-radius:0;table-layout:auto}
+.home .tablewrap{background:var(--card);overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.ntable{font-size:13px;border-radius:0;table-layout:auto;min-width:1280px;overflow:visible}
 .ntable th,.ntable td{height:58px;padding:0 9px;vertical-align:middle;white-space:nowrap;border-bottom:1px solid var(--border);box-sizing:border-box}
 .ntable thead th{height:40px;background:var(--grid);color:var(--muted);font-weight:500;font-size:12px;position:sticky;top:0;z-index:1}
 .ntable tbody tr:last-child td{border-bottom:0}
 .ntable tbody tr:hover td{background:var(--tint)}
-.ntable td:first-child{box-shadow:inset 3px 0 0 var(--ok)}
+.ntable td:first-child{box-shadow:inset 3px 0 0 var(--ok),inset -1px 0 0 var(--border)}
+.ntable th.c-name,.ntable td.c-name{position:sticky;left:0;background:var(--card)}
+.ntable thead th.c-name{background:var(--grid);box-shadow:inset -1px 0 0 var(--border);z-index:3}
+.ntable tbody td.c-name{z-index:2}
+.ntable tbody tr:hover td.c-name{background:color-mix(in srgb,var(--accent) 7%,var(--card))}
+.ntable tr.off td.c-name{background:color-mix(in srgb,var(--bad) 4%,var(--card))}
+.ntable tbody tr.off:hover td.c-name{background:color-mix(in srgb,var(--bad) 7%,var(--card))}
 .ntable tr.off td{background:color-mix(in srgb,var(--bad) 4%,transparent)}
-.ntable tr.off td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
+.ntable tr.off td:first-child{box-shadow:inset 3px 0 0 var(--bad),inset -1px 0 0 var(--border)}
 .ntable tr.off td>*{opacity:.6}
 .ntable tr.off td.c-name>*,.ntable tr.off td.c-st>*,.ntable tr.off td.c-price>*{opacity:1}
 .sk{border:0;background:none;color:inherit;font:inherit;padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
@@ -404,6 +410,9 @@ header h1{font-weight:650;letter-spacing:.01em}
 .ntable .c-traf{min-width:124px}
 .ntable .c-sp{min-width:104px}
 .ntable .c-price{min-width:170px}
+.ntable .c-st{min-width:88px}
+.ntable .c-lat{min-width:176px}
+.ntable .c-tot{min-width:124px}
 .ntable .c-price .c2{max-width:230px}
 .tn{display:flex;align-items:center;gap:9px;min-width:0;height:40px}
 .tnm{min-width:0;flex:1;display:flex;flex-direction:column;justify-content:center;gap:3px;line-height:1.25}
@@ -431,24 +440,27 @@ header h1{font-weight:650;letter-spacing:.01em}
 .l1 small{font-size:10.5px;color:var(--muted);white-space:nowrap}
 .l1 i{font:normal 10px var(--mono);margin-left:3px;font-weight:400}
 .l1 .spark{width:44px;height:12px}
-.ntable .c-tot{display:none}
 .sp-up{color:var(--accent-ink)}.sp-down{color:var(--warn)}
-@media (min-width:1620px){.ntable .c-tot{display:table-cell}}
-@media (max-width:1380px){.ntable .c-st{display:none}.search{flex-basis:200px}}
-@media (max-width:1240px){.ntable .c-price{display:none}.ov{grid-template-columns:1fr}}
-@media (max-width:1080px){.ntable .c-lat{display:none}}
-@media (max-width:900px){.ntable .c-disk,.ntable .c-traf{display:none}.toolbar .spacer{display:none}.search{flex:1 1 200px}}
+@media (max-width:1380px){.search{flex-basis:200px}}
+@media (max-width:1240px){.ov{grid-template-columns:1fr}}
+@media (max-width:900px){.toolbar .spacer{display:none}.search{flex:1 1 200px}}
 @media (max-width:760px){
-  .ntable{table-layout:fixed}
+  .ntable{min-width:1100px}
   .ntable th,.ntable td{height:52px;padding:0 5px}
   .ntable thead th{height:34px;font-size:11.5px}
   .ntable td.c-name,.ntable th.c-name{padding-left:9px}
-  .ntable .c-name{width:36%;min-width:0;max-width:none}
-  .ntable .c-cpu,.ntable .c-mem{width:20%;min-width:0}
-  .ntable .c-sp{width:24%;min-width:0}
+  .ntable .c-name{width:150px;min-width:150px;max-width:150px}
+  .ntable .c-st{min-width:68px}
+  .ntable .c-cpu{width:auto;min-width:88px}
+  .ntable .c-mem,.ntable .c-disk{width:auto;min-width:78px}
+  .ntable .c-sp{min-width:92px}
+  .ntable .c-lat{min-width:164px}
+  .ntable .c-traf{min-width:112px}
+  .ntable .c-price{min-width:146px}
+  .ntable .c-tot{min-width:112px}
   .c2.sp{font-size:10.5px}
   .c2>b{font-size:11.5px}.c2>small{font-size:10px}
-  .ttags{display:none}.l5{display:none}
+  .ttags{max-width:64px}.l5{display:none}
   .tn{gap:6px;height:auto}.tn .flagimg{width:16px;height:16px}
   .tnm a{font-size:12.5px}.tnm small{font-size:10px}
   .ov-cards{grid-template-columns:repeat(2,minmax(0,1fr))}

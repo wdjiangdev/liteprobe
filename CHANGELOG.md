@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.2.25 - 2026-12-30
+
+English: The homepage table view now shows every column at any screen width and scrolls horizontally instead of hiding columns on narrow screens; the node column stays pinned on the left while scrolling.
+
+- **表格视图全列显示+横向滚动**（用户反馈）：去掉按屏宽逐级隐藏列（状态/价格/三网延迟/硬盘/本期流量此前在窄屏被藏、累计流量要 ≥1620px 才显示），全部列在任何屏宽都显示；表格设最小宽度，窄屏在表格容器内横向滑动看全部列，宽屏外观不变、无多余滚动条
+- **节点列固定左侧**：横滑时节点列 sticky 固定在左边不跟着滑，背景不透明（浅色/深色、hover、离线行都不透出下层文字），左侧状态色条保留；手机上名称列固定 150px、标签仍显示（过长省略），行高与字号保持原样
+
 ## v0.2.24 - 2026-12-29
 
 English: Fourth (final) batch of the v0.2.16 code review, low-severity items: agent reconnect backoff gets ±25% jitter; numeric config values are clamped on both sides so Duration math cannot overflow; a failed public-IP detection keeps the last known address; CPU counter wrap yields 0 for that frame; the DNS cache is capped; the 60s periodic save is skipped when nothing changed; publicState builds views outside the locks from a snapshot; config pushes coalesce to the latest instead of being dropped on a full queue (other drops are logged); backup export/download are audited; geo lookups back off with a negative cache and no recursion; notifications are truncated to channel limits; X-Forwarded-Proto is only believed from trusted proxies; the public API docs cover the newer fields. Not done: frontend full re-render, dual DOM, uncompressed assets/API gzip — at 34 nodes performance is not the bottleneck and the refactor risk outweighs the gain.
