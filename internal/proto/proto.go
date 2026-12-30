@@ -116,6 +116,9 @@ type NetStat struct {
 	Avg  float64 `json:"avg"`  // average over window
 	Loss float64 `json:"loss"` // percent over last ~100 probes
 	Seq  uint64  `json:"seq"`  // increments on every probe
+	// Err is why the last probe failed ("dns", "timeout", "refused",
+	// "unreachable", "error"); empty when it succeeded or from older agents.
+	Err string `json:"err,omitempty"`
 }
 
 // Report is the periodic metrics frame.
@@ -149,7 +152,7 @@ type TaskResult struct {
 	Ms         float64 `json:"ms"`
 	Loss       float64 `json:"loss,omitempty"`
 	Code       int     `json:"code,omitempty"`
-	Err        string  `json:"err,omitempty"`
+	Err        string  `json:"err,omitempty"`         // svc: error text; ping: reason code (dns/timeout/refused/unreachable/error)
 	CertExpiry int64   `json:"cert_expiry,omitempty"` // unix seconds
 	At         int64   `json:"at"`
 }

@@ -10,7 +10,7 @@ import (
 func TestHTTPCheckFollowsRedirects(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/dead", http.StatusFound) })
-	mux.HandleFunc("/dead", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 503) })
+	mux.HandleFunc("/dead", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", http.StatusServiceUnavailable) })
 	mux.HandleFunc("/loop", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/loop", http.StatusFound) })
 	ts := httptest.NewServer(mux)
 	defer ts.Close()

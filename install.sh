@@ -134,7 +134,46 @@ done
 case "$VERSION" in ""|latest|dev|v[0-9]*.[0-9]*.[0-9]*|[0-9]*.[0-9]*.[0-9]*) ;; *) die "--version 格式不对: $VERSION" ;; esac
 UNIT="$UNIT_DIR/liteprobe.service"
 LP_TMP=""
-trap 'if [ -n "$LP_TMP" ]; then rm -rf "$LP_TMP"; fi' EXIT
+LOCK_DIR=""   # mkdir 锁（无 flock 时）由本进程创建，退出时删除
+cleanup() {
+  if [ -n "$LP_TMP" ]; then rm -rf "$LP_TMP"; fi
+  if [ -n "$LOCK_DIR" ]; then rm -rf "$LOCK_DIR"; fi
+}
+trap cleanup EXIT
+
+# 安装/升级/卸载互斥：同一台机器上同时跑两份（如批量下发重复执行）会互相覆盖二进制和服务单元
+LOCK_FILE="${LP_LOCK_FILE:-/run/lock/liteprobe-install.lock}"
+acquire_lock() {
+  mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || true
+  if command -v flock >/dev/null; then
+    exec 9>"$LOCK_FILE" || die "无法创建锁文件 $LOCK_FILE"
+    flock -w 300 9 || die "另一个 LiteProbe 安装/升级正在进行（等待 300 秒仍未结束），请稍后再试"
+    return 0
+  fi
+  local d="$LOCK_FILE.d" n=0 pid
+  until mkdir "$d" 2>/dev/null; do
+    pid="$(cat "$d/pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then # 持锁进程已不在：清理残留锁
+      rm -rf "$d"; continue
+    fi
+    n=$((n + 1))
+    [ "$n" -le 300 ] || die "另一个 LiteProbe 安装/升级正在进行（$d），请稍后再试；确认没有在运行可删除该目录"
+    sleep 1
+  done
+  LOCK_DIR="$d"
+  echo $$ >"$d/pid"
+}
+
+# 下载前检查可用空间：二进制约 8MB，服务端还要放双架构副本和升级备份，按 ≥60MB（约 3 倍以上）要求
+MIN_FREE_KB=61440
+check_space() { # dir...
+  local d avail
+  for d in "$@"; do
+    avail="$(df -Pk "$d" 2>/dev/null | awk 'NR==2 {print $4}')" || avail=""
+    case "$avail" in ""|*[!0-9]*) red "警告: 无法读取 $d 的可用空间，跳过检查"; continue ;; esac
+    [ "$avail" -ge "$MIN_FREE_KB" ] || die "$d 可用空间不足：剩余 $((avail / 1024))MB，至少需要 $((MIN_FREE_KB / 1024))MB"
+  done
+}
 
 unit_flag() { # flag —— 从现有服务单元的 ExecStart 读取参数值
   [ -f "$UNIT" ] || return 0
@@ -142,7 +181,7 @@ unit_flag() { # flag —— 从现有服务单元的 ExecStart 读取参数值
 }
 
 health_check() { # expected-version —— 服务 active 且 /install.sh 返回的版本号正确
-  local addr hostport code i body
+  local addr hostport body
   addr="${LISTEN%%,*}"
   case "$addr" in
     :*) hostport="127.0.0.1$addr" ;;
@@ -150,7 +189,7 @@ health_check() { # expected-version —— 服务 active 且 /install.sh 返回�
     "[::]":*) hostport="[::1]:${addr##*:}" ;;
     *) hostport="$addr" ;;
   esac
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     sleep 1
     systemctl is-active --quiet liteprobe || continue
     if command -v curl >/dev/null; then body="$(curl -fsS --max-time 5 "http://$hostport/install.sh" 2>/dev/null || true)"
@@ -176,7 +215,7 @@ backup_server() { # 升级前备份 data（不含 data/backups）、二进制、
   [ -f "$UNIT" ] && cp -a "$UNIT" "$BK/liteprobe.service"
   green "已备份到 $BK"
   # 只保留最近 5 次升级备份
-  ls -1d "$SERVER_DIR/upgrade-backups"/*/ 2>/dev/null | sort | head -n -5 | xargs -r rm -rf || true
+  find "$SERVER_DIR/upgrade-backups" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null | sort -z | head -z -n -5 | xargs -0 -r rm -rf -- || true
 }
 
 rollback_server() {
@@ -211,6 +250,7 @@ install_server() {
   mkdir -p "$SERVER_DIR/data" "$SERVER_DIR/dist"
   chmod 700 "$SERVER_DIR/data"
   LP_TMP="$(mktemp -d)"; local tmp="$LP_TMP"
+  check_space "$SERVER_DIR" "$tmp"
   VERSION="$(resolve_version "$VERSION")"
   green "下载 LiteProbe ($VERSION, $ARCH)…"
   fetch "$(gh_url "$VERSION" SHA256SUMS)" "$tmp/SHA256SUMS" || die "SHA256SUMS 下载失败，无法校验，已中止（可设置 LP_GITHUB_MIRROR 加速）"
@@ -264,10 +304,11 @@ EOF
 }
 
 install_agent() {
-  [ -n "$SERVER" ] && [ -n "$TOKEN" ] || die "需要 --server 和 --token"
+  if [ -z "$SERVER" ] || [ -z "$TOKEN" ]; then die "需要 --server 和 --token"; fi
   case "$NAME" in *[\"\\%\$\`]*) die "--name 不能包含引号、反斜杠、% \$ 或反引号" ;; esac
   mkdir -p "$AGENT_DIR"
   LP_TMP="$(mktemp -d)"; local tmpd="$LP_TMP"
+  check_space "$AGENT_DIR" "$tmpd"
   local tmp="$tmpd/liteprobe" ok=""
   if [ "$FROM" != "server" ]; then
     green "从 GitHub Releases 下载 Agent ($ARCH)…"
@@ -288,7 +329,7 @@ install_agent() {
   [ "$NO_UPDATE" = "1" ] && extra=" --no-update"
   local name_line=""
   [ -n "$NAME" ] && name_line="Environment=\"LP_NAME=$NAME\""
-  cat >$UNIT_DIR/liteprobe-agent.service <<EOF
+  cat >"$UNIT_DIR/liteprobe-agent.service" <<EOF
 [Unit]
 Description=LiteProbe agent
 After=network-online.target
@@ -305,15 +346,15 @@ MemoryMax=64M
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod 600 $UNIT_DIR/liteprobe-agent.service
+  chmod 600 "$UNIT_DIR/liteprobe-agent.service"
   systemctl daemon-reload
   systemctl enable --now liteprobe-agent >/dev/null 2>&1
   sleep 1
   systemctl is-active --quiet liteprobe-agent || die "Agent 启动失败: journalctl -u liteprobe-agent -n 50"
   # 等待最多 30 秒确认已连上面板（Agent 先探测公网 IP，再注册/认领节点）
-  local since line="" i
+  local since line=""
   since="$(date '+%Y-%m-%d %H:%M:%S' -d '-5 sec' 2>/dev/null || true)"
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     line="$(journalctl -u liteprobe-agent --no-pager -o cat ${since:+--since "$since"} 2>/dev/null | grep -E 'connected as node|server: ' | tail -n 1 || true)"
     [ -n "$line" ] && break
     sleep 1
@@ -333,6 +374,7 @@ uninstall_unit() { # name dir
   green "$1 已卸载"
 }
 
+case "$MODE" in server|upgrade-server|agent|uninstall-agent|uninstall-server) acquire_lock ;; esac
 case "$MODE" in
   server) install_server ;;
   upgrade-server)

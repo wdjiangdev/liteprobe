@@ -148,6 +148,17 @@
 - [x] X-Forwarded-Proto 仅可信代理采信；docs/API.md 补公开新字段
 - [x] 前端全量重绘/双份 DOM/未压缩+gzip 未修：34 台规模性能非瓶颈，重构风险大于收益（CHANGELOG 已注明）
 
+## v0.2.29
+- [x] HTTP 服务端 ReadTimeout 30s / IdleTimeout 120s（备份导入单独放宽，不设 WriteTimeout）
+- [x] CI：go test -race、staticcheck、ShellCheck；修掉报出的问题
+- [x] ICMP 原始 socket 校验 Echo ID（udp 模式不校验）+ 测试
+- [x] DNS 并发解析合并（自写 singleflight）、缓存计数不超上限
+- [x] 探测失败原因上报，「DNS 失败」与超时区分显示（协议向后兼容，丢包口径不变）
+- [x] 告警发送并发上限 8，排队不丢
+- [x] install.sh 互斥锁 + 可用空间检查 + ShellCheck 通过
+- [x] Agent 服务器地址：未知 scheme、带 query/fragment 报错 + 测试
+- [x] 文档：TCP 建连延迟、离线缓存 2000 条、DNS 失败标注
+
 ## v0.2.28
 - [x] 可点击行悬停规则覆盖固定名称格导致透明（续修）
 

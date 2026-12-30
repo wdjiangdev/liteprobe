@@ -339,6 +339,9 @@ func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
 // handleBackupImport accepts the raw archive as the request body.
 // ?dry=1 only validates and reports what the archive holds.
 func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
+	// archives can be hundreds of MB over a slow link: allow longer than the
+	// server-wide 30s ReadTimeout for this (admin-only) upload.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute))
 	b, err := ReadBackup(http.MaxBytesReader(w, r.Body, maxBackupSize))
 	if err != nil {
 		httpErr(w, 400, err.Error())

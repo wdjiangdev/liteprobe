@@ -8,4 +8,24 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-      - run: go vet ./... && go test ./...
+      - name: vet + test
+        run: go vet ./... && go test ./...
+      - name: race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race ./...
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@2025.1.1 ./...
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install shellcheck (pinned)
+        run: |
+          v=v0.10.0
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$v/shellcheck-$v.linux.x86_64.tar.xz" | tar -xJ
+          sudo install -m 755 "shellcheck-$v/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
+      - name: shellcheck
+        # every tracked shell script (install.sh, build.sh, ...)
+        run: git ls-files -z '*.sh' | xargs -0 -r shellcheck

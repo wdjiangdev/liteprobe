@@ -162,14 +162,12 @@ func TestLocalAutoBackupKeepsN(t *testing.T) {
 func TestPendingClaim(t *testing.T) {
 	s, ts := newTestServer(t)
 	s.store.mu.Lock()
-	for _, n := range []*Node{
+	s.store.D.Nodes = append(s.store.D.Nodes, []*Node{
 		{ID: "tk", Name: "Tokyo ARM", Token: "t-tk", GroupID: "default", Pending: true, Price: -1, Tags: "500 Mbps<red>;长期", ClaimIPs: []string{"203.0.113.10"}, ClaimCode: "code-tk"},
 		{ID: "fra", Name: "Frankfurt", Token: "t-fra", GroupID: "default", Pending: true, ClaimIPs: []string{"2001:db8::30"}, ClaimCode: "code-fra"},
 		{ID: "odd", Name: "Odd Cycle", Token: "t-odd", GroupID: "default", Pending: true, ClaimCode: "code-odd"},
 		{ID: "hk", Name: "Hong Kong VPS", Token: "t-hk", GroupID: "default", Pending: true, ClaimIPs: []string{"198.51.100.20"}, ClaimCode: "code-hk"},
-	} {
-		s.store.D.Nodes = append(s.store.D.Nodes, n)
-	}
+	}...)
 	s.store.mu.Unlock()
 	pending := map[string]*Node{}
 	for _, n := range s.store.D.Nodes {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/wdjiangdev/liteprobe/internal/probe"
 	"github.com/wdjiangdev/liteprobe/internal/proto"
 )
 
@@ -593,6 +594,7 @@ func sanitizeReport(rep *proto.Report) {
 		rep.Nets[i].Ms = clamp(rep.Nets[i].Ms, -1, 600000)
 		rep.Nets[i].Avg = clamp(rep.Nets[i].Avg, -1, 600000)
 		rep.Nets[i].Loss = clamp(rep.Nets[i].Loss, 0, 100)
+		rep.Nets[i].Err = probeReason(rep.Nets[i].Err, rep.Nets[i].Ms >= 0)
 	}
 	if rep.TCPConns < 0 {
 		rep.TCPConns = 0
@@ -679,6 +681,15 @@ func (s *Server) onReport(id string, rep *proto.Report) {
 	s.store.mu.Unlock()
 }
 
+// probeReason keeps a latency probe's failure reason only when it is a known
+// code and the probe actually failed: the value is shown on public pages.
+func probeReason(r string, ok bool) string {
+	if ok || !probe.ValidReason(r) {
+		return ""
+	}
+	return r
+}
+
 // filterNets keeps the latency stats of configured keys only (each once, at
 // most maxNetKeys): an agent cannot create history series of its choosing.
 func filterNets(in []proto.NetStat, allowed map[string]bool) []proto.NetStat {
@@ -730,7 +741,11 @@ func (s *Server) onTaskResults(nodeID string, res []proto.TaskResult) {
 		if tr.At < now.Add(-maxResultAge).Unix() {
 			continue
 		}
-		tr.Err = clip(tr.Err, 300)
+		if tr.Kind == "ping" {
+			tr.Err = probeReason(tr.Err, tr.OK)
+		} else {
+			tr.Err = clip(tr.Err, 300)
+		}
 		s.onTaskResult(nodeID, tr)
 	}
 }

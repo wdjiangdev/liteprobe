@@ -44,11 +44,10 @@ func TestTOTPRFC6238Vectors(t *testing.T) {
 }
 
 type client struct {
-	t   *testing.T
-	ts  *httptest.Server
-	ck  []*http.Cookie
-	ua  string
-	jar map[string]string
+	t  *testing.T
+	ts *httptest.Server
+	ck []*http.Cookie
+	ua string
 }
 
 func (c *client) do(method, path string, body any) (int, map[string]any) {

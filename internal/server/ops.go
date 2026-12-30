@@ -423,13 +423,6 @@ type dashNet struct {
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	from := now.Add(-24 * time.Hour).Unix()
-	type nodeSnap struct {
-		n      Node
-		online bool
-		cpu    float64
-		mem    float64
-		nets   []NetView
-	}
 	st := s.publicState(true)
 	online := map[string]NodeView{}
 	for _, v := range st.Nodes {

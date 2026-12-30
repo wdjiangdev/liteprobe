@@ -98,6 +98,9 @@ Create nodes in the admin first (name, group, billing…), then connect all mach
   - Mobile `gd-cm-v4.ip.zstaticcdn.com:80`
 - Default method is **TCP connect time** (no root needed, unaffected by ICMP blocking), every 3 s with a 1 s timeout (a timeout means the SYN was lost and retransmitted, counted as loss); loss is over the last 100 probes.
 - **Admin → Line targets** accepts any `host:port` or ICMP (ICMP needs root or `net.ipv4.ping_group_range`, otherwise it falls back to TCP). Changes are pushed to all agents live; a node can override them under "Edit node".
+- **TCP latency is the TCP connect time** (SYN sent until the handshake completes, DNS excluded; lookups are cached for 5 minutes). It is close to, but not the same as, an ICMP round trip, and it is not an HTTP request time.
+- **DNS failures are labelled**: when a target name does not resolve, the carrier columns and ping tasks show "DNS failed" instead of "Timeout". The probe still counts as loss (alerting is unchanged). Older agents do not report a reason and keep showing "Timeout".
+- **Agent offline buffer**: while disconnected, an agent keeps up to 2000 ping-task / service-check results in memory (oldest dropped when full) and replays them on reconnect; restarting the agent process (including an upgrade) loses them. Carrier latency is a live window and is not back-filled.
 
 ## Country detection
 

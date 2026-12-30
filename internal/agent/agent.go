@@ -97,6 +97,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.opt.Server == "" || a.opt.Token == "" {
 		return errors.New("--server 和 --token 必填")
 	}
+	if _, err := wsURL(a.opt.Server); err != nil {
+		return err // a malformed address never connects: fail fast instead of retrying forever
+	}
 	ipReady := make(chan struct{})
 	go a.ipLoop(ctx, ipReady)
 	select { // wait briefly for public IP detection so the first hello carries it
@@ -202,13 +205,21 @@ func (a *Agent) heartbeatLoop(ctx context.Context, conn *websocket.Conn, interva
 func wsURL(server string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(server, "/"))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("服务器地址无效 / invalid server address %q: %v", server, err)
 	}
 	switch u.Scheme {
 	case "https", "wss":
 		u.Scheme = "wss"
-	default:
+	case "http", "ws":
 		u.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("服务器地址需以 http://、https://、ws:// 或 wss:// 开头 / server address must start with http://, https://, ws:// or wss:// (got %q)", server)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("服务器地址缺少主机名 / server address has no host: %q", server)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(server, "?#") {
+		return "", fmt.Errorf("服务器地址不能带 ? 查询参数或 # 片段，请只填 https://域名[:端口][/路径] / server address must not contain a ?query or #fragment (got %q)", server)
 	}
 	u.Path += "/ws/agent"
 	return u.String(), nil
@@ -439,7 +450,7 @@ func (a *Agent) reportLoop(ctx context.Context, conn *websocket.Conn) {
 		for _, r := range a.runners {
 			if r.isNet {
 				last, avg, loss, seq := r.win.Stats()
-				rep.Nets = append(rep.Nets, proto.NetStat{Key: r.key, Ms: round(last), Avg: round(avg), Loss: round(loss), Seq: seq})
+				rep.Nets = append(rep.Nets, proto.NetStat{Key: r.key, Ms: round(last), Avg: round(avg), Loss: round(loss), Seq: seq, Err: r.win.LastReason()})
 			}
 		}
 		a.mu.Unlock()
@@ -600,11 +611,13 @@ func (a *Agent) pingLoop(ctx context.Context, r *runner, t proto.Target, taskID 
 		if err == nil {
 			ms = float64(d.Microseconds()) / 1000
 		}
-		r.win.Add(ms)
+		reason := probe.ErrReason(err)
+		r.win.AddResult(ms, reason)
 		if taskID != nil {
-			_, avg, loss, _ := r.win.Stats()
-			_ = avg
-			a.addResult(proto.TaskResult{Kind: "ping", ID: *taskID, OK: err == nil, Ms: round(ms), Loss: round(loss), At: time.Now().Unix()})
+			_, _, loss, _ := r.win.Stats()
+			// Err carries the failure reason code (dns/timeout/...); older
+			// servers ignore it for ping results.
+			a.addResult(proto.TaskResult{Kind: "ping", ID: *taskID, OK: err == nil, Ms: round(ms), Loss: round(loss), Err: reason, At: time.Now().Unix()})
 		}
 		select {
 		case <-ctx.Done():

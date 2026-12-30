@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/icmp"
@@ -34,9 +35,15 @@ var dnsCacheMax = 1024
 
 var dnsCacheN atomic.Int64
 
+// dnsMu serialises writers so the count and the map change together and the
+// cap is never overshot by concurrent puts; readers stay lock-free.
+var dnsMu sync.Mutex
+
 // dnsCachePut stores an entry, evicting expired entries (then everything)
 // when the cache is at capacity. Existing hosts just refresh in place.
 func dnsCachePut(host string, e dnsEntry) {
+	dnsMu.Lock()
+	defer dnsMu.Unlock()
 	if _, ok := dnsCache.Load(host); ok {
 		dnsCache.Store(host, e)
 		return
@@ -54,20 +61,18 @@ func dnsCachePut(host string, e dnsEntry) {
 	}
 	if dnsCacheN.Load() >= int64(dnsCacheMax) {
 		dnsCache.Range(func(k, _ any) bool {
-			if _, loaded := dnsCache.LoadAndDelete(k); loaded {
-				dnsCacheN.Add(-1)
-			}
+			dnsCache.Delete(k)
 			return true
 		})
+		dnsCacheN.Store(0)
 	}
-	if _, loaded := dnsCache.LoadOrStore(host, e); !loaded {
-		dnsCacheN.Add(1)
-	} else {
-		dnsCache.Store(host, e)
-	}
+	dnsCache.Store(host, e)
+	dnsCacheN.Add(1)
 }
 
 func dnsCacheDrop(host string) {
+	dnsMu.Lock()
+	defer dnsMu.Unlock()
 	if _, loaded := dnsCache.LoadAndDelete(host); loaded && dnsCacheN.Load() > 0 {
 		dnsCacheN.Add(-1)
 	}
@@ -78,8 +83,55 @@ func dnsCacheDrop(host string) {
 // of probing an address that may no longer belong to it.
 var dnsStaleGrace = 30 * time.Minute
 
+// DNSError marks a probe that failed because the target name did not
+// resolve, so it can be told apart from a timeout or a refused connection.
+type DNSError struct{ Err error }
+
+func (e *DNSError) Error() string { return "dns: " + e.Err.Error() }
+func (e *DNSError) Unwrap() error { return e.Err }
+
+// lookupIPAddr is the resolver call (a variable so tests can count calls).
+var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+
+// inflight merges concurrent lookups of one host into a single query (a
+// tiny singleflight, to avoid a new dependency).
+type dnsCall struct {
+	done chan struct{}
+	ips  []net.IPAddr
+	err  error
+}
+
+var (
+	inflightMu sync.Mutex
+	inflight   = map[string]*dnsCall{}
+)
+
+func lookupShared(host string) ([]net.IPAddr, error) {
+	inflightMu.Lock()
+	if c, ok := inflight[host]; ok {
+		inflightMu.Unlock()
+		<-c.done
+		return c.ips, c.err
+	}
+	c := &dnsCall{done: make(chan struct{})}
+	inflight[host] = c
+	inflightMu.Unlock()
+	func() {
+		defer func() { // never leave waiters hanging, even on panic
+			inflightMu.Lock()
+			delete(inflight, host)
+			inflightMu.Unlock()
+			close(c.done)
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c.ips, c.err = lookupIPAddr(ctx, host)
+	}()
+	return c.ips, c.err
+}
+
 // resolve caches lookups for 5 minutes so that probes measure the network
-// round trip, not resolver latency.
+// round trip, not resolver latency. Failures are returned as *DNSError.
 func resolve(host string) (string, error) {
 	if net.ParseIP(host) != nil {
 		return host, nil
@@ -87,9 +139,7 @@ func resolve(host string) (string, error) {
 	if v, ok := dnsCache.Load(host); ok && time.Now().Before(v.(dnsEntry).exp) {
 		return v.(dnsEntry).ip, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	ips, err := lookupShared(host)
 	if err != nil || len(ips) == 0 {
 		if v, ok := dnsCache.Load(host); ok { // a stale answer, for a while only
 			if time.Now().Before(v.(dnsEntry).exp.Add(dnsStaleGrace)) {
@@ -100,7 +150,7 @@ func resolve(host string) (string, error) {
 		if err == nil {
 			err = errors.New("no address")
 		}
-		return "", err
+		return "", &DNSError{err}
 	}
 	ip := ips[0].IP
 	for _, a := range ips { // prefer IPv4 like the default targets
@@ -111,6 +161,47 @@ func resolve(host string) (string, error) {
 	}
 	dnsCachePut(host, dnsEntry{ip.String(), time.Now().Add(5 * time.Minute)})
 	return ip.String(), nil
+}
+
+// Failure reasons carried in probe results (proto NetStat.Err / TaskResult.Err).
+const (
+	ReasonDNS         = "dns"
+	ReasonTimeout     = "timeout"
+	ReasonRefused     = "refused"
+	ReasonUnreachable = "unreachable"
+	ReasonError       = "error"
+)
+
+// ValidReason reports whether r is one of the reason codes above.
+func ValidReason(r string) bool {
+	switch r {
+	case ReasonDNS, ReasonTimeout, ReasonRefused, ReasonUnreachable, ReasonError:
+		return true
+	}
+	return false
+}
+
+// ErrReason classifies a probe error into a short reason code ("" for nil).
+func ErrReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	var de *DNSError
+	if errors.As(err, &de) {
+		return ReasonDNS
+	}
+	var ne net.Error
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &ne) && ne.Timeout()) || err.Error() == "timeout" {
+		return ReasonTimeout
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return ReasonRefused
+	}
+	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
+		return ReasonUnreachable
+	}
+	return ReasonError
 }
 
 // TCPPing measures TCP connect time (DNS resolved beforehand and cached).
@@ -197,18 +288,29 @@ func icmpOnce(conn *icmp.PacketConn, nw string, ipa *net.IPAddr, typ icmp.Type, 
 		if err != nil {
 			continue
 		}
-		if e, ok := rm.Body.(*icmp.Echo); ok && e.Seq == seq && (rm.Type == ipv4.ICMPTypeEchoReply || rm.Type == ipv6.ICMPTypeEchoReply) {
-			// Raw sockets see every reply on the host: require our id too.
-			// Datagram (udp) sockets get a kernel-assigned id, so skip there.
-			if !strings.HasPrefix(nw, "udp") && e.ID != id {
-				continue
-			}
+		if echoReplyMatches(rm, nw, id, seq) {
 			return time.Since(start), nil
 		}
 		if time.Now().After(deadline) {
-			return 0, errors.New("timeout")
+			return 0, os.ErrDeadlineExceeded
 		}
 	}
+}
+
+// echoReplyMatches reports whether rm is the echo reply to our request.
+// Raw sockets (ip4:icmp / ip6:ipv6-icmp) see every echo reply on the host, so
+// the Echo ID must match ours too. Unprivileged datagram sockets (udp4/udp6)
+// have the kernel rewrite the ID to the socket's own and only deliver replies
+// for that socket, so the ID cannot (and need not) be checked there.
+func echoReplyMatches(rm *icmp.Message, nw string, id, seq int) bool {
+	if rm.Type != ipv4.ICMPTypeEchoReply && rm.Type != ipv6.ICMPTypeEchoReply {
+		return false
+	}
+	e, ok := rm.Body.(*icmp.Echo)
+	if !ok || e.Seq != seq {
+		return false
+	}
+	return strings.HasPrefix(nw, "udp") || e.ID == id
 }
 
 // Ping dispatches by method; icmp falls back to tcp if no socket permission.
@@ -237,13 +339,22 @@ type Window struct {
 	full bool
 	Last float64
 	Seq  uint64
+	// LastErr is the failure reason of the last probe ("" when it succeeded).
+	LastErr string
 }
 
 func NewWindow(n int) *Window { return &Window{vals: make([]float64, n)} }
 
-func (w *Window) Add(ms float64) {
+func (w *Window) Add(ms float64) { w.AddResult(ms, "") }
+
+// AddResult records one probe outcome with its failure reason (see ErrReason).
+func (w *Window) AddResult(ms float64, reason string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if ms >= 0 {
+		reason = ""
+	}
+	w.LastErr = reason
 	w.vals[w.pos] = ms
 	w.pos = (w.pos + 1) % len(w.vals)
 	if w.pos == 0 {
@@ -251,6 +362,13 @@ func (w *Window) Add(ms float64) {
 	}
 	w.Last = ms
 	w.Seq++
+}
+
+// LastReason returns the failure reason of the most recent probe.
+func (w *Window) LastReason() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.LastErr
 }
 
 // Stats returns last ms, average of successes, loss percent, seq.

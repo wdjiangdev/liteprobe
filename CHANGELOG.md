@@ -1,5 +1,20 @@
 # 更新日志
 
+## v0.2.29 - 2026-12-30
+
+English: Hardening release: HTTP server gets ReadTimeout 30s / IdleTimeout 120s (backup import extends its own read deadline; no WriteTimeout); CI adds go test -race, staticcheck and ShellCheck; concurrent DNS lookups of one host are merged and the DNS cache count can no longer exceed its cap; probe results carry a failure reason so a DNS failure shows as "DNS failed" instead of a timeout (still counted as loss, alerting unchanged, old agents/servers interoperate); alert deliveries are capped at 8 concurrent (queued, never dropped); install.sh takes a lock and checks free space; the agent rejects server addresses with an unknown scheme or a ?query/#fragment; docs explain TCP connect latency, the 2000-result offline buffer and DNS labelling; SW cache v31.
+
+- **HTTP 服务端超时**：在 ReadHeaderTimeout 之外补 ReadTimeout 30s、IdleTimeout 120s，慢速/空闲连接不再长期占用；Agent WebSocket 升级后连接被接管（Go 会清除截止时间），不受影响；备份导入（最大数百 MB）单独把读取截止时间放宽到 30 分钟；不设 WriteTimeout，避免切断备份导出、二进制下载等长响应
+- **CI 加严**：test 工作流新增 `go test -race ./...`（CGO_ENABLED=1）、staticcheck 2025.1.1、ShellCheck v0.10.0（检查仓库全部 .sh）；顺手修掉 staticcheck 报的问题（未用的类型/字段、可直接 append 的循环、测试里的魔数状态码）与 ShellCheck 报的问题（未加引号的路径、未用变量、`A && B || C`、用 ls 解析备份目录）
+- **ICMP 回包校验**：匹配逻辑抽成 echoReplyMatches 并补测试；原始 socket（ip4:icmp / ip6:ipv6-icmp）要求 Echo ID 与本进程一致，非特权 udp4/udp6 模式下 ID 由内核改写，只校验序号与来源地址
+- **DNS 合并解析与缓存计数**：同一域名的并发解析合并为一次查询（自写小型 singleflight，不引入新依赖）；DNS 缓存写入加锁，计数不再在并发写入时超过上限；补测试
+- **DNS 失败单独标注**：Agent 上报的三网结果（NetStat.err）与延迟任务结果（TaskResult.err）带失败原因（dns / timeout / refused / unreachable / error），服务端只接受这几个代码；首页、节点页三网与延迟任务在域名解析失败时显示「DNS 失败」（中英文），其余失败仍显示「超时」；丢包率照旧计入、告警口径不变；新字段均 omitempty，旧 Agent 不带原因时按原逻辑显示，旧服务端忽略该字段
+- **告警发送并发上限**：通知投递同时最多 8 个（只在发送时占用名额，重试等待不占），超出的排队等待，不丢弃；补测试
+- **install.sh**：安装/升级/卸载加互斥锁（flock，最多等 300 秒；无 flock 时用 mkdir 锁并清理残留锁）；下载前检查安装目录与临时目录可用空间，不足 60MB 报错退出；通过 ShellCheck
+- **Agent 服务器地址校验**：只接受 http/https/ws/wss，其他 scheme 或缺主机名直接报错（不再默认当 ws）；带 `?` 查询参数或 `#` 片段的地址报错并提示正确格式；启动时即校验，配置错误不再无限重连；补测试
+- **文档**：README 中英说明 TCP 延迟为建连时间、Agent 离线缓存最多 2000 条（满了丢最旧、重启丢失）、DNS 失败标注；docs/API.md 补 `nets[].err` 与延迟任务 `err` 字段
+- SW 缓存 v31
+
 ## v0.2.28 - 2026-12-30
 
 English: Really fixes the see-through sticky name cell on phones: a later, higher-priority row-hover rule for clickable rows still painted it translucent; it now uses the opaque tint and only on hover-capable devices; SW cache v30.

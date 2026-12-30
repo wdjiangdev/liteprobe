@@ -250,6 +250,7 @@ type NetView struct {
 	Ms    float64   `json:"ms"`
 	Avg   float64   `json:"avg"`
 	Loss  float64   `json:"loss"`
+	Err   string    `json:"err,omitempty"` // last probe's failure reason, e.g. "dns"
 	Spark []float64 `json:"spark"`
 }
 
@@ -457,7 +458,7 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 			if live {
 				for _, ns := range rt.rep.Nets {
 					if ns.Key == t.Key {
-						nv.Ms, nv.Avg, nv.Loss = ns.Ms, ns.Avg, ns.Loss
+						nv.Ms, nv.Avg, nv.Loss, nv.Err = ns.Ms, ns.Avg, ns.Loss, ns.Err
 					}
 				}
 				nv.Spark = rt.sparks[t.Key]
@@ -529,6 +530,9 @@ func (s *Server) publicStateAt(admin bool, now time.Time) State {
 			res := map[string]any{"node_id": src, "node": names[src]}
 			if r, ok := pingRes[pt.ID][src]; ok {
 				res["ms"], res["loss"], res["ok"], res["at"] = r.Ms, r.Loss, r.OK, r.At
+				if !r.OK && r.Err != "" {
+					res["err"] = r.Err // failure reason code (dns/timeout/...); absent from older agents
+				}
 			}
 			pv.Results = append(pv.Results, res)
 		}

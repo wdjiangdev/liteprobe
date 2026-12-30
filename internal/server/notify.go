@@ -95,6 +95,13 @@ const (
 // tests can shrink them).
 var notifyRetryWaits = []time.Duration{0, 30 * time.Second, 2 * time.Minute}
 
+// maxNotifyConcurrent caps how many deliveries run at once, so an alert
+// storm (many nodes going down together) cannot open unbounded outbound
+// connections. A slot is held only while sending, not during retry waits.
+const maxNotifyConcurrent = 8
+
+var notifySem = make(chan struct{}, maxNotifyConcurrent)
+
 // sendChannelFn is the per-channel sender (swapped in tests).
 var sendChannelFn = sendChannel
 
@@ -113,7 +120,9 @@ func (s *Server) notifyRetry(as AlertSettings, e Event) {
 			log.Printf("notify %s: alert recovered before retry; not re-sending %s", e.Key, e.State)
 			return
 		}
+		notifySem <- struct{}{} // bounded concurrent deliveries; extra events wait their turn, none dropped
 		failed, sent, err := s.notifyChannels(as, e, only)
+		<-notifySem
 		if err == nil || sent == 0 {
 			return
 		}
@@ -300,10 +309,7 @@ func sendMail(ch *Channel, subject, body string) error {
 		}
 	}
 	from := firstNonEmpty(ch.From, ch.User)
-	var to []string
-	for _, t := range strings.FieldsFunc(ch.To, func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {
-		to = append(to, t)
-	}
+	to := strings.FieldsFunc(ch.To, func(r rune) bool { return r == ',' || r == ';' || r == ' ' })
 	addr := net.JoinHostPort(ch.Host, strconv.Itoa(port))
 	enc := func(s string) string { return "=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?=" }
 	msg := "From: " + from + "\r\nTo: " + strings.Join(to, ", ") + "\r\nSubject: " + enc(subject) +

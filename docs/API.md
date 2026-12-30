@@ -23,7 +23,7 @@
     "net_in_rate": 752, "net_out_rate": 764,
     "net_in_total": 257890500, "net_out_total": 495502813,
     "tcp": 23, "udp": 2, "procs": 118,
-    "nets": [{"key": "ct", "ms": 184.7, "avg": 190.2, "loss": 0, "seq": 1024}]
+    "nets": [{"key": "ct", "ms": 184.7, "avg": 190.2, "loss": 0, "seq": 1024}, {"key": "cu", "ms": -1, "avg": -1, "loss": 100, "seq": 1024, "err": "dns"}]
   },
   "nets": [{"key": "ct", "name": "电信", "ms": 184.7, "avg": 190.2, "loss": 0, "spark": [182.1, 185.0]}],
   "traffic_used": 123456789, "traffic_in": 100000000, "traffic_out": 23456789,
@@ -41,6 +41,7 @@
 |---|---|
 | `report` | 最新一次上报（离线时不返回） |
 | `nets[].ms` / `avg` / `loss` | 三网当前延迟、近 100 次平均延迟（ms，`-1` 表示超时/无数据）、丢包率 % |
+| `nets[].err` / `report.nets[].err` | 最近一次探测失败的原因：`dns`（域名解析失败）、`timeout`、`refused`、`unreachable`、`error`；最近一次成功或旧版 Agent 时省略。DNS 失败仍计入 `loss` |
 | `nets[].spark` | 最近约 60 次探测的延迟（`-1` 为丢包），用于迷你走势图 |
 | `traffic_*` | 本计费周期流量（字节），`traffic_reset` 为下次重置时间（Unix 秒） |
 | `days_left` | 距到期天数（未设置到期日时不返回） |
@@ -102,8 +103,9 @@
   `now` 是服务端当前时间（Unix 秒）；`groups` 为 `[{"id", "name"}]`（按后台手动排序）；
   `nodes` / `services` 结构同上面的 `/api/v1/nodes`、`/api/v1/services`（登录后额外包含隐藏节点，
   节点带 `hidden` 标记、服务带 `target`）；`pings` 为设置为首页公开的延迟任务
-  `[{"id", "name", "target", "results": [{"node_id", "node", "ms", "loss", "ok", "at"}]}]`
-  （`target` 为目标节点名或空，目标主机名只对管理员返回；`results` 无数据时只有 `node_id`/`node`）。
+  `[{"id", "name", "target", "results": [{"node_id", "node", "ms", "loss", "ok", "at", "err"}]}]`
+  （`target` 为目标节点名或空，目标主机名只对管理员返回；`results` 无数据时只有 `node_id`/`node`；
+  `err` 只在最近一次失败且 Agent 上报了原因时出现，取值同 `nets[].err`）。延迟均为 TCP 建连时间（ICMP 任务为回显往返时间）。
   待接入节点只在后台接口里
 - `GET /api/history?node=ID&range=24h`、`/api/svc_history?id=ID`、`/api/ping_history?task=ID`
 - 后台接口 `/api/admin/*` 需登录 Cookie + 请求头 `X-LP: 1`

@@ -169,6 +169,7 @@ const I18N = {
     "系统": "OS",
     "点击排序": "Click to sort",
     "超时": "Timeout",
+    "DNS 失败": "DNS failed",
     "{0} 当前 {1} · 平均 {2} · 丢包 {3}%": "{0} now {1} · avg {2} · loss {3}%",
     "已运行 {0}": "Up {0}",
     "最后在线 {0}": "Last seen {0}",

@@ -122,6 +122,8 @@ const rawPct = (u, t) => t ? u * 100 / t : 0;
 const overTxt = (u, t) => t && u > t ? $t('，超出 {0}', [B(u - t)]) : '';
 const lvl = (v, a, b) => v < a ? 'ok' : v < b ? 'warn' : 'bad';
 const latLvl = ms => ms < 0 ? 'bad' : lvl(ms, 100, 200);
+// 探测失败的文字：域名解析失败显示「DNS 失败」，其余（超时/拒绝等，或旧 agent 不带原因）显示「超时」
+const failTxt = err => err === 'dns' ? $t('DNS 失败') : $t('超时');
 const lossLvl = l => lvl(l, 5, 20);
 const CUR = { CNY: '¥', USD: '$', EUR: '€', HKD: 'HK$', JPY: 'JP¥', GBP: '£', TWD: 'NT$', SGD: 'S$', KRW: '₩', CAD: 'C$', AUD: 'A$', RUB: '₽', INR: '₹', CHF: 'CHF ' };
 // 计费周期（后台存简称）；旧数据「永久」显示为一次性

@@ -185,7 +185,12 @@ func (s *Server) Run(ctx context.Context) error {
 	var srvs []*http.Server
 	for _, addr := range strings.Split(s.opt.Listen, ",") {
 		if addr = strings.TrimSpace(addr); addr != "" {
-			srvs = append(srvs, &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second})
+			// ReadTimeout bounds a whole request read (headers+body) against slow
+			// clients; the backup import route extends its own deadline. The agent
+			// WebSocket is hijacked, which clears these deadlines. No WriteTimeout:
+			// it would also cap legitimately long downloads/responses.
+			srvs = append(srvs, &http.Server{Addr: addr, Handler: h,
+				ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second})
 		}
 	}
 	go s.loop(ctx)
