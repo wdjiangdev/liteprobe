@@ -303,6 +303,23 @@ function deferRepaint() {
   repaintTimer = setTimeout(tick, IDLE_MS);
 }
 
+// 把新 HTML 增量合并进现有 DOM：只改变化的文本/属性，结构不同才替换该节点
+function patchHTML(el, html) { const t = document.createElement('template'); t.innerHTML = html; morphKids(el, t.content); }
+function morphKids(a, b) {
+  const an = Array.from(a.childNodes), bn = Array.from(b.childNodes);
+  bn.forEach((y, i) => {
+    const x = an[i];
+    if (!x) a.appendChild(y);
+    else if (x.nodeType !== y.nodeType || x.nodeName !== y.nodeName) a.replaceChild(y, x);
+    else if (x.nodeType !== 1) { if (x.nodeValue !== y.nodeValue) x.nodeValue = y.nodeValue; }
+    else if (!x.isEqualNode(y)) {
+      for (const at of Array.from(x.attributes)) if (!y.hasAttribute(at.name)) x.removeAttribute(at.name);
+      for (const at of Array.from(y.attributes)) if (x.getAttribute(at.name) !== at.value) x.setAttribute(at.name, at.value);
+      morphKids(x, y);
+    }
+  });
+  for (let i = an.length - 1; i >= bn.length; i--) an[i].remove();
+}
 function setHTML(el, html) { if (el._h !== html) { el.innerHTML = html; el._h = html; } }
 
 function render(auto) { // auto=true：定时轮询触发（可因触摸/滚动推迟）；用户操作触发的立即重绘
@@ -338,7 +355,8 @@ function render(auto) { // auto=true：定时轮询触发（可因触摸/滚动�
   } else if (box._h !== html) {
     const w = box.querySelector('.tablewrap'), sl = w ? w.scrollLeft : 0, sy = window.scrollY;
     box.style.minHeight = box.offsetHeight + 'px';
-    box.innerHTML = html; box._h = html;
+    if (box._h == null) box.innerHTML = html; else patchHTML(box, html); // 增量更新：未变的节点（国旗图片等）不重建，iOS 不再闪
+    box._h = html;
     const w2 = box.querySelector('.tablewrap'); if (w2) w2.scrollLeft = sl;
     box.style.minHeight = '';
     if (window.scrollY !== sy) window.scrollTo(0, sy);

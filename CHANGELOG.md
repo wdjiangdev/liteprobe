@@ -1,5 +1,14 @@
 # 更新日志
 
+## v0.2.30 - 2027-01-02
+
+English: Fixes flicker on the phone home page after scrolling: the node list is now patched in place instead of re-rendered every 2 seconds, so flag images are no longer recreated (iOS painted them blank for a frame); flags no longer lazy-load; the generic table row-hover tint now applies only on hover-capable devices, so a tapped row no longer stays tinted on iOS; SW cache v32.
+
+- **首页滑动后闪烁**：节点网格/表格每 2 秒轮询后不再整块 innerHTML 重建，改为增量合并（只改变化的文字与属性，结构变了才替换该节点），国旗图片不再被反复重建，iOS Safari 不再出现国旗一闪而空；滑动结束 800ms 后补渲染时也不再整表闪
+- **国旗图片**：去掉 loading="lazy"（内置 SVG 很小），滚动进入视口时不再先空白
+- **iOS 点按残留高亮**：通用 `tbody tr:hover` 与后台 `.atable` 行悬停也只在 hover 设备生效，手机点过的行不再一直带青色底
+- SW 缓存 v32
+
 ## v0.2.29 - 2026-12-30
 
 English: Hardening release: HTTP server gets ReadTimeout 30s / IdleTimeout 120s (backup import extends its own read deadline; no WriteTimeout); CI adds go test -race, staticcheck and ShellCheck; concurrent DNS lookups of one host are merged and the DNS cache count can no longer exceed its cap; probe results carry a failure reason so a DNS failure shows as "DNS failed" instead of a timeout (still counted as loss, alerting unchanged, old agents/servers interoperate); alert deliveries are capped at 8 concurrent (queued, never dropped); install.sh takes a lock and checks free space; the agent rejects server addresses with an unknown scheme or a ?query/#fragment; docs explain TCP connect latency, the 2000-result offline buffer and DNS labelling; SW cache v31.

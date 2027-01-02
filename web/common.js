@@ -49,7 +49,7 @@ function fmtAgo(ts) {
 function flag(cc, cls = '') {
   const c = cc && /^[A-Za-z]{2}$/.test(cc) ? cc.toLowerCase() : 'xx';
   const t = c === 'xx' ? $t('未知地区') : regionName(cc);
-  return `<img class="flagimg ${cls}" src="/flags/${c}.svg" alt="${esc(cc || '')}" title="${esc(t)}" width="20" height="20" loading="lazy" decoding="async">`;
+  return `<img class="flagimg ${cls}" src="/flags/${c}.svg" alt="${esc(cc || '')}" title="${esc(t)}" width="20" height="20" decoding="async">`;
 }
 const _rn = (() => { try { return new Intl.DisplayNames([LOCALE], { type: 'region' }); } catch (e) { return null; } })();
 function regionName(cc) {
